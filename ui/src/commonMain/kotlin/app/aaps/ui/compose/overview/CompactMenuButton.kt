@@ -19,7 +19,7 @@ import app.aaps.core.ui.compose.LocalAapsScale
 import app.aaps.core.ui.compose.stringResource
 
 /**
- * The menu button while the top bar is hidden: left of the profile pill, in the middle of its height, in
+ * The menu button: left of the profile pill, in the middle of its height, in
  * every layout of the overview. As high as the pill, so the line does not grow when it comes.
  */
 @Composable

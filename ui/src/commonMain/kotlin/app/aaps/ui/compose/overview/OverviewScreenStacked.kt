@@ -82,10 +82,7 @@ fun OverviewScreenStacked(
     overlaidBarsHeight: Dp = 0.dp,
     /** Progress of the IOB / graph calculation, 100 when done. Shown as a thin ring inside the BG ring. */
     calcProgress: Int = 100,
-    /**
-     * Opens the menu while the top bar is hidden: then the menu button is left of the profile pill. Null
-     * while the bar shows.
-     */
+    /** Opens the menu, from the menu button left of the profile pill. Null leaves the button out. */
     onCompactMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -100,8 +97,8 @@ fun OverviewScreenStacked(
 
     // BG, the chips, the client card and the status lights stay at the top; only the graphs scroll, so
     // all the state stays in view while the graphs are read. That needs height, see PINNED_LAYOUT_MIN_HEIGHT:
-    // in a short window everything scrolls together. Measured outside the padding, so showing and hiding
-    // the top bar does not switch it. Above them the version has its own line, so it is not drawn over BG.
+    // in a short window everything scrolls together. Above them the version has its own line, so it is not
+    // drawn over BG.
     // With the compact header (a large font) everything scrolls too: that header is tall, and pinned it
     // left the graphs only a strip.
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {

@@ -103,13 +103,10 @@ fun OverviewScreen(
     onStopBolus: () -> Unit = {},
     /**
      * Called with true while the one-column layout is shown. It has its own line for the version and the
-     * calculation progress in the BG circle, and the main screen can hide the top bar over it.
+     * calculation progress in the BG circle.
      */
     onStackedLayout: (Boolean) -> Unit = {},
-    /**
-     * Opens the menu while the top bar is hidden, in every layout: then the menu button is left of the
-     * profile pill. Null while the bar shows.
-     */
+    /** Opens the menu, from the menu button left of the profile pill. Null leaves the button out. */
     onCompactMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {

@@ -218,7 +218,7 @@ class OverviewScreenVariantsTest {
         compose.onNodeWithText(clockText).assertIsDisplayed()
     }
 
-    // ---------------------------------------------------------------- menu button while the top bar is hidden
+    // ---------------------------------------------------------------- menu button
 
     /** Left of the pill, in the middle of its height: here the running mode's name is the start of the pill. */
     private fun assertMenuButtonLeftOfThePill() {
@@ -231,27 +231,27 @@ class OverviewScreenVariantsTest {
     }
 
     @Test
-    fun `stacked layout puts the menu button left of the pill while the top bar is hidden`() {
+    fun `stacked layout puts the menu button left of the pill`() {
         setScreen(Variant.STACKED, menuClick = {})
         assertMenuButtonLeftOfThePill()
     }
 
     @Test
     @Config(qualifiers = WIDE)
-    fun `split layout puts the menu button left of the pill while the top bar is hidden`() {
+    fun `split layout puts the menu button left of the pill`() {
         setScreen(Variant.SPLIT, menuClick = {})
         assertMenuButtonLeftOfThePill()
     }
 
     @Test
     @Config(qualifiers = WIDE)
-    fun `tablet layout puts the menu button left of the pill while the top bar is hidden`() {
+    fun `tablet layout puts the menu button left of the pill`() {
         setScreen(Variant.TABLET, menuClick = {})
         assertMenuButtonLeftOfThePill()
     }
 
     @Test
-    fun `no menu button while the top bar shows`() {
+    fun `no menu button without an action`() {
         setScreen(Variant.STACKED)
         compose.onNodeWithContentDescription(menuLabel).assertDoesNotExist()
     }
