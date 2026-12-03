@@ -1,6 +1,7 @@
 package app.aaps.ui.compose.overview
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -90,6 +91,8 @@ fun OverviewScreenTablet(
     eatReminderBanner: @Composable () -> Unit = {},
     /** Height of the bars drawn over the content in preview mode; both columns need it as extra space at their end. */
     overlaidBarsHeight: Dp = 0.dp,
+    /** Opens the menu, from the menu button in the corner of the BG circle. Null leaves the button out. */
+    onCompactMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val config = LocalConfig.current
@@ -137,12 +140,15 @@ fun OverviewScreenTablet(
                         .padding(horizontal = AapsSpacing.small),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box {
                         BgInfoSection(
                             bgInfo = bgInfoState.bgInfo,
                             timeAgoText = bgInfoState.timeAgoText,
                             showTimeAgo = false
                         )
+                        if (onCompactMenuClick != null) {
+                            CompactMenuButton(onClick = onCompactMenuClick, modifier = Modifier.align(Alignment.TopStart))
+                        }
                     }
 
                     Column(

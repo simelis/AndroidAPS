@@ -109,13 +109,10 @@ fun OverviewScreen(
     onStopBolus: () -> Unit = {},
     /**
      * Called with true while the one-column layout is shown. It has its own line for the version and the
-     * calculation progress in the BG circle, and the main screen can hide the top bar over it.
+     * calculation progress in the BG circle.
      */
     onStackedLayout: (Boolean) -> Unit = {},
-    /**
-     * Opens the menu while the top bar is hidden: over the one-column layout, and in preview mode (a phone
-     * in landscape) over the two-column layout too. Null while it shows.
-     */
+    /** Opens the menu, from the menu button in the top left corner. Null leaves the button out. */
     onCompactMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -207,7 +204,8 @@ fun OverviewScreen(
                     commandsAllowed = commandsAllowed,
                     formatDuration = formatDuration,
                     eatReminderBanner = eatReminderBanner,
-                    overlaidBarsHeight = overlaidBarsHeight
+                    overlaidBarsHeight = overlaidBarsHeight,
+                    onCompactMenuClick = onCompactMenuClick
                 )
             } else if (twoColumns) {
                 OverviewScreenSplit(

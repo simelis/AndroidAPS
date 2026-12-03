@@ -85,10 +85,7 @@ fun OverviewScreenStacked(
     overlaidBarsHeight: Dp = 0.dp,
     /** Progress of the IOB / graph calculation, 100 when done. Shown as a thin ring inside the BG ring. */
     calcProgress: Int = 100,
-    /**
-     * Opens the menu while the top bar is hidden: then the menu button sits in the empty top left corner
-     * of the BG circle, where it is in the full bar too. Null while the full bar shows.
-     */
+    /** Opens the menu, from the menu button in the top left corner. Null leaves the button out. */
     onCompactMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -103,8 +100,8 @@ fun OverviewScreenStacked(
 
     // BG, the chips, the client card and the status lights stay at the top; only the graphs scroll, so
     // all the state stays in view while the graphs are read. That needs height, see PINNED_LAYOUT_MIN_HEIGHT:
-    // in a short window everything scrolls together. Measured outside the padding, so showing and hiding
-    // the top bar does not switch it. Above them the version has its own line, so it is not drawn over BG.
+    // in a short window everything scrolls together. Above them the version has its own line, so it is
+    // not drawn over BG.
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val pinned = maxHeight >= PINNED_LAYOUT_MIN_HEIGHT
         val scrollState = rememberScrollState()
@@ -120,8 +117,8 @@ fun OverviewScreenStacked(
                 .padding(paddingValues)
                 .then(if (pinned) Modifier else Modifier.verticalScroll(scrollState))
         ) {
-            // The version above the content, in its own line, so it is not drawn over BG. While the top bar
-            // is hidden the menu button is on the left of this line, its lines level with the version text
+            // The version above the content, in its own line, so it is not drawn over BG. The menu
+            // button is on the left of this line, its lines level with the version text
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -423,11 +423,12 @@ class SetupWizardE2ETest {
     }
 
     /**
-     * Toolbar Settings → the preferences screen, then sweep top-to-bottom expanding every category and
+     * Nav drawer → Settings, the preferences screen, then sweep top-to-bottom expanding every category and
      * scrolling — this renders all the per-plugin preference controls, the single largest UI surface.
      */
     private fun visitPreferences() {
-        openVia("Settings", expect = "Protection")     // toolbar Settings (desc) → all-preferences screen
+        click("Open navigation"); device.waitForIdle(IDLE_MS)
+        openVia("Settings", expect = "Protection")            // → all-preferences screen
         repeat(PREF_SWEEPS) {
             runCatching { device.findObject(byDesc("Expand"))?.click() } // expand the topmost collapsed category
             device.waitForIdle(IDLE_MS)
@@ -697,7 +698,7 @@ class SetupWizardE2ETest {
     /** Returns to the overview from any sub-screen/bottom sheet: close a sheet, press Back, until it shows. */
     private fun returnToOverview() {
         repeat(6) {
-            // "Open navigation" is unique to the overview toolbar (sub-screens show "Back"). Don't match
+            // "Open navigation" is unique to the overview (sub-screens show "Back"). Don't match
             // on "LocalProfile1" — the profile/insulin management screens display it too.
             if (waitForVisible("Open navigation", 1200)) return
             dismissBlockingSheetIfPresent()

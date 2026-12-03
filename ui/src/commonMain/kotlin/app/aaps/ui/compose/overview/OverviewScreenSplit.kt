@@ -85,10 +85,7 @@ fun OverviewScreenSplit(
     overlaidBarsHeight: Dp = 0.dp,
     /** Progress of the IOB / graph calculation, 100 when done. Shown as a thin ring inside the BG ring. */
     calcProgress: Int = 100,
-    /**
-     * Opens the menu while the bars are hidden (preview mode, e.g. a phone in landscape): then the menu
-     * button sits in the top left corner of the left column, over the BG circle. Null while the bars show.
-     */
+    /** Opens the menu, from the menu button in the top left corner. Null leaves the button out. */
     onCompactMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {

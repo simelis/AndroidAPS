@@ -20,9 +20,8 @@ import app.aaps.core.ui.CoreUiStrings
 import app.aaps.core.ui.compose.stringResource
 
 /**
- * The menu button while the top bar is hidden: in the top left corner of the overview, over the empty
- * corner of the round BG circle, where it is in the full bar too. The one-column layout puts it on the
- * version line, the two-column layout in the corner of its left column.
+ * The menu button: in the top left corner of the overview, over the empty corner of the round BG circle.
+ * The one-column layout puts it on the version line, the two-column layout in the corner of its left column.
  *
  * @param iconLift How far the icon is moved up inside its box, so its lines can be level with something
  *   above the box's top, see `OverviewScreenStacked`.
@@ -48,8 +47,7 @@ internal fun CompactMenuButton(onClick: () -> Unit, modifier: Modifier = Modifie
 
 /**
  * Touch area of the menu button over the corner of the BG circle, the usual size. The icon has its usual
- * size too, the same as in the full bar: its lines fill only the middle of its box, so they stay clear of
- * the ring when the icon sits in the top left of this area.
+ * size too: its lines fill only the middle of its box, so they stay clear of the ring when the icon sits in the top left of this area.
  */
 private val COMPACT_MENU_BUTTON_SIZE = 48.dp
 
