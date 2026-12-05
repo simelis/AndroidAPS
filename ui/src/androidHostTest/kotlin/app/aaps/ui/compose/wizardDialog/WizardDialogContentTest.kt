@@ -348,8 +348,9 @@ class WizardDialogContentTest {
         setWizard(uiState = { mealState() })
 
         compose.onNodeWithText(string(UiR.string.food_ecarbs_row_value, 17, 60, 3)).performScrollTo()
-        // Opened like the other rows of the wizard, not by a button of its own
-        compose.onNodeWithContentDescription(string(CoreUiR.string.a11y_expand_button_description, string(UiR.string.food_ecarbs_label))).performClick()
+        // Opened like the other rows of the wizard, not by a button of its own. In a narrow window the
+        // buttons sit under the value, so scroll to the arrow too
+        compose.onNodeWithContentDescription(string(CoreUiR.string.a11y_expand_button_description, string(UiR.string.food_ecarbs_label))).performScrollTo().performClick()
 
         compose.onNodeWithText(string(UiR.string.food_ecarbs_amount)).assertExists()
         compose.onNodeWithText(string(UiR.string.food_ecarbs_carbs_now)).assertExists()
