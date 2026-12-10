@@ -38,16 +38,18 @@ leave the upstream files as they are.
 
 ### Check that the session can build at all
 
-A new cloud session does not have the Android SDK: `ANDROID_HOME` is empty and there is no
-`local.properties`. The network policy can also block hosts the build needs. On 2026-12-05
-`dl.google.com` (Android SDK), `download.jetbrains.com` (Kotlin/Native toolchain) and `jitpack.io`
-were blocked; `services.gradle.org`, `plugins.gradle.org`, `maven.google.com` and Maven Central
-were open.
+Builds need the "AndroidAPS" cloud environment. Its setup script installs the Android SDK and writes
+`local.properties`, and its network allows `dl.google.com`, the JetBrains download hosts and
+`jitpack.io`. A session on another environment has no SDK (`ANDROID_HOME` is empty, no
+`local.properties`) and these hosts are blocked.
 
-If a build cannot start for one of these reasons, say so plainly and do not report the change as
-compiled or tested. Do not try to work around the network policy. The fix is in the cloud
-environment settings (allowed hosts, and a setup script that installs the SDK), and only the user can
-change them.
+The Gradle cache is not kept between sessions, so the first build downloads everything again. Maven
+Central can answer `429 Too Many Requests` during that download. Use fewer workers
+(`--max-workers=2 -Dorg.gradle.parallel=false`) and run again after a pause; each run caches more.
+
+If a build cannot start or finish for one of these reasons, say so plainly and do not report the
+change as compiled or tested. Do not try to work around the network policy. Only the user can change
+the cloud environment settings.
 
 ### What each machine can run
 
@@ -55,8 +57,8 @@ This replaces the Windows column of the table in `CLAUDE.md`:
 
 | Task | Linux cloud | macOS |
 |---|---|---|
-| `jvmTest`, `testFullDebugUnitTest`, `testAndroidHostTest` | runs, once the SDK is there | runs |
-| `compileKotlinIosArm64` | should work, as it did on Windows (klib cross compile), once Kotlin/Native can be downloaded; not yet tried | runs |
+| `jvmTest`, `testFullDebugUnitTest`, `testAndroidHostTest` | runs on the AndroidAPS environment | runs |
+| `compileKotlinIosArm64` | should work, as it did on Windows (klib cross compile), not yet tried | runs |
 | `iosSimulatorArm64Test` | does not run | runs |
 
 Where `CLAUDE.md` or an agent says "on Windows, say the iOS tests were not run", the same holds on
