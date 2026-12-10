@@ -1035,7 +1035,6 @@ class NSClientV3Plugin(
                         nsClientRepository.addLog("◄ FAIL", "${dataPair.value::class.simpleName} ${result.errorResponse}")
                         return config.isEnabled(ExternalOptions.IGNORE_NS_V3_ERRORS)
                     }
-                    410  -> nsClientRepository.addLog("◄ GONE", "${dataPair.value::class.simpleName} ${result.errorResponse}")
 
                     404  -> {
                         nsClientRepository.addLog("◄ NOT_FOUND", "${dataPair.value::class.simpleName} ${result.errorResponse}")
