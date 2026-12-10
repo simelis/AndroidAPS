@@ -669,6 +669,8 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
         )
         whenever(nsAndroidClient.updateSvg(anyOrNull())).thenReturn(CreateUpdateResponse(410, null))
         whenever(nsAndroidClient.updateFood(anyOrNull())).thenReturn(CreateUpdateResponse(410, null))
+        // A valid food is added again after a 410 (see "a food deleted in Nightscout but restored or edited here is added again")
+        whenever(nsAndroidClient.createFood(anyOrNull())).thenReturn(CreateUpdateResponse(201, "food-new"))
         assertThat(sut.nsUpdate("entries", DataSyncSelector.PairGlucoseValue(glucoseValue, 1000), "1/3")).isTrue()
         assertThat(sut.nsUpdate("food", DataSyncSelector.PairFood(food, 1000), "1/3")).isTrue()
     }
