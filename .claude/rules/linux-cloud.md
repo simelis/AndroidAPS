@@ -43,9 +43,21 @@ Builds need the "AndroidAPS" cloud environment. Its setup script installs the An
 `jitpack.io`. A session on another environment has no SDK (`ANDROID_HOME` is empty, no
 `local.properties`) and these hosts are blocked.
 
-The Gradle cache is not kept between sessions, so the first build downloads everything again. Maven
-Central can answer `429 Too Many Requests` during that download. Use fewer workers
-(`--max-workers=2 -Dorg.gradle.parallel=false`) and run again after a pause; each run caches more.
+The Gradle cache is not kept between sessions, so the first build downloads everything again.
+Maven Central answers `429 Too Many Requests` to a cold cache, and running again does not help. So
+the setup script also writes two user-level Gradle files:
+
+- `~/.gradle/init.d/maven-mirror.gradle` sends Maven Central downloads to Google's mirror
+  (`maven-central.storage-download.googleapis.com`), also for plugins.
+- `~/.gradle/gradle.properties` sets smaller memory values (4 GB Gradle, 3 GB Kotlin daemon,
+  2 workers). They win over the repo's `gradle.properties`, whose values run out of memory on this
+  machine (4 cores, 15 GB, no swap).
+
+The environment also sets `LANG` and `LC_ALL` to `C.UTF-8`. Without a UTF-8 locale, a test report
+fails on test names with non-ASCII characters (for example `—`).
+
+If you still get 429 errors from `repo.maven.apache.org`, the session did not run the current setup
+script. Say so, and do not retry in a loop.
 
 If a build cannot start or finish for one of these reasons, say so plainly and do not report the
 change as compiled or tested. Do not try to work around the network policy. Only the user can change
