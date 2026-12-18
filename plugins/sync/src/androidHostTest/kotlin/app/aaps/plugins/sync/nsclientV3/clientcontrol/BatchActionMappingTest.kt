@@ -1,5 +1,7 @@
 package app.aaps.plugins.sync.nsclientV3.clientcontrol
 
+import app.aaps.core.data.model.FoodECarbsMethod
+import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.model.ICfg
 import app.aaps.core.data.model.RM
 import app.aaps.core.data.model.TE
@@ -271,6 +273,26 @@ class BatchActionMappingTest {
         )
 
         assertThat(original.toDto().toDomain()).isEqualTo(original)
+    }
+
+    @Test
+    fun theECarbsSettingsOfAFoodRoundTrip() {
+        val original = BatchAction.FoodSave(
+            food = null, name = "Pizza", category = null, subCategory = null, portion = 100.0, unit = "g", carbs = 30,
+            fat = 10, protein = 12, energy = null, askAmount = false,
+            eCarbsRule = FoodECarbsRule(method = FoodECarbsMethod.FPU, delayMinutes = 60, durationHours = 4, manualGrams = 7.5)
+        )
+
+        assertThat(original.toDto().toDomain()).isEqualTo(original)
+    }
+
+    @Test
+    fun aFoodSaveFromAClientWithoutECarbsSettingsHasNone() {
+        val dto = BatchActionDto(type = BatchActionDto.TYPE_FOOD_SAVE, foodName = "Pear", portion = 100.0, unit = "g", carbs = 9)
+
+        val save = dto.toDomain() as BatchAction.FoodSave
+        assertThat(save.askAmount).isNull()
+        assertThat(save.eCarbsRule).isNull()
     }
 
     @Test

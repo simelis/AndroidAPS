@@ -176,11 +176,12 @@ class NightscoutApiUrlTest {
         assertThat(sent.method).isEqualTo("PATCH")
         assertThat(sent.target).isEqualTo("/api/v3/food/f1")
         val body = Json.parseToJsonElement(sent.body!!.utf8()).jsonObject
-        assertThat(body.keys).containsExactly("name", "category", "subcategory", "unit", "portion", "carbs", "fat", "protein", "energy", "gi")
+        assertThat(body.keys).containsExactly("name", "category", "subcategory", "unit", "portion", "carbs", "fat", "protein", "energy", "gi", "aapsECarbsRule", "aapsAskAmount")
         assertThat(body["name"]!!.jsonPrimitive.content).isEqualTo("Apple")
         assertThat(body["category"]!!.jsonPrimitive.content).isEmpty()
         assertThat(body["fat"]).isEqualTo(JsonNull)
         assertThat(body["gi"]!!.jsonPrimitive.int).isEqualTo(2)
+        assertThat(body["aapsECarbsRule"]).isEqualTo(JsonNull)
     }
 
     /** A soft delete: Nightscout keeps the food marked as deleted, so the change reaches every client. */

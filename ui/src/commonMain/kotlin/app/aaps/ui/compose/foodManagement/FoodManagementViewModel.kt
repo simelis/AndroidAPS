@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.aaps.core.data.model.FD
+import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.ue.Sources
 import app.aaps.core.interfaces.bolus.BatchAction
 import app.aaps.core.interfaces.bolus.BatchExecutor
@@ -16,7 +17,10 @@ import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.resources.TextResolver
 import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.sync.NsClient
+import app.aaps.core.keys.BooleanNonKey
+import app.aaps.core.keys.StringNonKey
 import app.aaps.core.keys.interfaces.ClientRole
+import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.ui.CoreUiStrings
 import app.aaps.core.ui.clientcontrol.RecordRemoval
 import app.aaps.core.ui.clientcontrol.showActionFailure
@@ -52,7 +56,13 @@ class FoodManagementViewModel(
     private val rh: TextResolver,
     private val rxBus: RxBus,
     private val config: Config,
+    private val preferences: Preferences,
 ) : ViewModel() {
+
+    // A new food saved on a client gets its id only when it comes back from the master: its star waits for it
+    private var pendingFavourite: PendingFavourite? = null
+
+    private class PendingFavourite(val name: String, val knownIds: Set<Long>)
 
     private val _uiState = MutableStateFlow(FoodManagementUiState())
     val uiState: StateFlow<FoodManagementUiState> = _uiState.asStateFlow()
@@ -68,6 +78,7 @@ class FoodManagementViewModel(
         .map { s ->
             s.foods.filter { food ->
                 (s.searchQuery.isBlank() || food.name.contains(s.searchQuery, ignoreCase = true))
+                    && (!s.showFavouritesOnly || food.id in s.favouriteIds)
                     && (s.filterCategory == null || food.category == s.filterCategory)
                     && (s.filterSubCategory == null || food.subCategory == s.filterSubCategory)
             }
@@ -85,6 +96,12 @@ class FoodManagementViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
+        _uiState.update {
+            it.copy(
+                favouriteIds = preferences.get(StringNonKey.FoodFavourites).split(',').mapNotNull { id -> id.trim().toLongOrNull() }.toSet(),
+                showFavouritesOnly = preferences.get(BooleanNonKey.FoodShowFavouritesOnly)
+            )
+        }
         loadData()
         observeChanges()
         observeAccess()
@@ -122,6 +139,12 @@ class FoodManagementViewModel(
         viewModelScope.launch {
             try {
                 val foods = persistenceLayer.getFoods()
+                pendingFavourite?.let { pending ->
+                    foods.firstOrNull { it.name == pending.name && it.id !in pending.knownIds }?.let {
+                        pendingFavourite = null
+                        setFavourite(it.id, true)
+                    }
+                }
                 val categories = foods.mapNotNull { it.category }.filter { it.isNotBlank() }.distinct().sorted()
                 val subCategories = foods.mapNotNull { it.subCategory }.filter { it.isNotBlank() }.distinct().sorted()
                 _uiState.update {
@@ -143,6 +166,19 @@ class FoodManagementViewModel(
         _uiState.update { it.copy(searchQuery = query) }
     }
 
+    fun toggleFavourite(food: FD) = setFavourite(food.id, food.id !in uiState.value.favouriteIds)
+
+    private fun setFavourite(id: Long, favourite: Boolean) {
+        val ids = uiState.value.favouriteIds.let { if (favourite) it + id else it - id }
+        preferences.put(StringNonKey.FoodFavourites, ids.sorted().joinToString(","))
+        _uiState.update { it.copy(favouriteIds = ids) }
+    }
+
+    fun setShowFavouritesOnly(show: Boolean) {
+        preferences.put(BooleanNonKey.FoodShowFavouritesOnly, show)
+        _uiState.update { it.copy(showFavouritesOnly = show) }
+    }
+
     fun setFilterCategory(category: String?) {
         _uiState.update { it.copy(filterCategory = category, filterSubCategory = null) }
     }
@@ -152,42 +188,26 @@ class FoodManagementViewModel(
     }
 
     fun openEditor(food: FD? = null) {
-        if (food != null) {
-            _uiState.update {
-                it.copy(
-                    editorFood = food,
-                    editorName = food.name,
-                    editorCategory = food.category ?: "",
-                    editorSubCategory = food.subCategory ?: "",
-                    editorPortion = food.portion.toString(),
-                    editorUnit = food.unit,
-                    editorCarbs = food.carbs.toString(),
-                    editorFat = food.fat?.toString() ?: "",
-                    editorProtein = food.protein?.toString() ?: "",
-                    editorEnergy = food.energy?.toString() ?: "",
-                    editorSaveAttempted = false,
-                    showEditor = true
-                )
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    editorFood = null,
-                    editorName = "",
-                    editorCategory = "",
-                    editorSubCategory = "",
-                    editorPortion = "",
-                    editorUnit = "g",
-                    editorCarbs = "",
-                    editorFat = "",
-                    editorProtein = "",
-                    editorEnergy = "",
-                    editorSaveAttempted = false,
-                    showEditor = true
-                )
-            }
+        val rule = food?.eCarbsRule
+        _uiState.update {
+            it.copy(
+                editorAskAmount = food?.askAmount ?: true,
+                editorFood = food, editorName = food?.name ?: "",
+                editorCategory = food?.category ?: "", editorSubCategory = food?.subCategory ?: "",
+                editorCarbs = food?.carbs?.toString() ?: "",
+                editorFat = food?.fat?.toString() ?: "",
+                editorProtein = food?.protein?.toString() ?: "",
+                editorEnergy = food?.energy?.toString() ?: "",
+                editorPortion = food?.portion?.toEditText() ?: "100",
+                editorUnit = food?.unit ?: "g",
+                editorECarbsRule = rule ?: lastSavedRule() ?: FoodECarbsRule(), editorUseECarbs = rule != null,
+                editorFavourite = food != null && food.id in it.favouriteIds,
+                editorSaveAttempted = false, editorSaving = false, editorSaveFailed = false, showEditor = true
+            )
         }
     }
+
+    private fun lastSavedRule(): FoodECarbsRule? = FoodECarbsRule.fromJsonString(preferences.get(StringNonKey.FoodLastECarbsRule).ifBlank { null })
 
     fun closeEditor() {
         _uiState.update { it.copy(showEditor = false) }
@@ -196,12 +216,17 @@ class FoodManagementViewModel(
     fun updateEditorName(v: String) = _uiState.update { it.copy(editorName = v) }
     fun updateEditorCategory(v: String) = _uiState.update { it.copy(editorCategory = v) }
     fun updateEditorSubCategory(v: String) = _uiState.update { it.copy(editorSubCategory = v) }
-    fun updateEditorPortion(v: String) = _uiState.update { it.copy(editorPortion = v) }
-    fun updateEditorUnit(v: String) = _uiState.update { it.copy(editorUnit = v) }
     fun updateEditorCarbs(v: String) = _uiState.update { it.copy(editorCarbs = v) }
-    fun updateEditorFat(v: String) = _uiState.update { it.copy(editorFat = v) }
-    fun updateEditorProtein(v: String) = _uiState.update { it.copy(editorProtein = v) }
+    fun updateEditorFat(v: String) = _uiState.update { it.copy(editorFat = v, editorECarbsRule = it.editorECarbsRule.copy(manualGrams = null)) }
+    fun updateEditorProtein(v: String) = _uiState.update { it.copy(editorProtein = v, editorECarbsRule = it.editorECarbsRule.copy(manualGrams = null)) }
     fun updateEditorEnergy(v: String) = _uiState.update { it.copy(editorEnergy = v) }
+    // A fixed eCarbs amount is for the saved amount, so a new amount or unit clears it
+    fun updateEditorPortion(v: String) = _uiState.update { it.copy(editorPortion = v, editorECarbsRule = it.editorECarbsRule.copy(manualGrams = null)) }
+    fun updateEditorUnit(v: String) = _uiState.update { it.copy(editorUnit = v, editorECarbsRule = it.editorECarbsRule.copy(manualGrams = null)) }
+    fun updateEditorAskAmount(v: Boolean) = _uiState.update { it.copy(editorAskAmount = v) }
+    fun updateEditorFavourite(v: Boolean) = _uiState.update { it.copy(editorFavourite = v) }
+    fun updateEditorECarbsEnabled(v: Boolean) = _uiState.update { it.copy(editorUseECarbs = v) }
+    fun updateEditorECarbsRule(v: FoodECarbsRule) = _uiState.update { it.copy(editorECarbsRule = v) }
 
     /**
      * Send the editor's food to the master, which stores it and shares it through Nightscout. On the master this runs
@@ -212,7 +237,7 @@ class FoodManagementViewModel(
         _uiState.update { it.copy(editorSaveAttempted = true) }
         val state = uiState.value
         val name = state.editorName.trim()
-        if (name.isBlank() || !state.editAllowed || state.isSaving) return
+        if (!state.editorCanSave || !state.editAllowed || state.editorSaving) return
 
         val edited = state.editorFood
         val action = BatchAction.FoodSave(
@@ -220,20 +245,24 @@ class FoodManagementViewModel(
             name = name,
             category = state.editorCategory.trim().ifBlank { null },
             subCategory = state.editorSubCategory.trim().ifBlank { null },
-            portion = state.editorPortion.toDoubleOrNull() ?: 0.0,
-            unit = state.editorUnit.trim().ifBlank { "g" },
+            portion = state.editorPortion.toDouble(),
+            unit = state.editorUnitOrDefault,
+            askAmount = state.editorAskAmount,
             carbs = state.editorCarbs.toIntOrNull() ?: 0,
             fat = state.editorFat.toIntOrNull(),
             protein = state.editorProtein.toIntOrNull(),
             energy = state.editorEnergy.toIntOrNull(),
+            eCarbsRule = state.editorECarbsRule.takeIf { state.editorUseECarbs },
         )
         val label = rh.gs(if (edited != null) CoreUiStrings.edit_food else CoreUiStrings.add_food)
-        _uiState.update { it.copy(isSaving = true) }
+        _uiState.update { it.copy(editorSaving = true, editorSaveFailed = false) }
         viewModelScope.launch {
             try {
+                // The editor stays open when the master did not take the food, so the input is not lost. The master's
+                // answer says why.
                 when (val prepared = batchExecutor.prepare(listOf(action), Sources.Food, label)) {
                     is ActionProgress.Prepared -> when (val committed = batchExecutor.commit(prepared.id, Sources.Food, label)) {
-                        ActionProgress.Applied     -> _uiState.update { it.copy(showEditor = false) }
+                        ActionProgress.Applied     -> onSaved(state, name)
                         is ActionProgress.Rejected -> showActionFailure(committed, label, rh, rxBus, config)
                         else                       -> Unit // Unconfirmed: the round-trip modal tells the user
                     }
@@ -243,10 +272,27 @@ class FoodManagementViewModel(
                 }
             } catch (e: Exception) {
                 aapsLogger.error(LTag.UI, "Failed to save food", e)
+                _uiState.update { it.copy(editorSaveFailed = true) }
             } finally {
-                _uiState.update { it.copy(isSaving = false) }
+                _uiState.update { it.copy(editorSaving = false) }
             }
         }
+    }
+
+    /**
+     * The master stored the food. A new food gets its id only when it is in the database here (on a client it comes
+     * back through Nightscout), so its star waits for it.
+     */
+    private fun onSaved(state: FoodManagementUiState, name: String) {
+        // A fixed amount belongs to one food, so it is not carried to the next one
+        state.editorECarbsRule.takeIf { state.editorUseECarbs }
+            ?.let { preferences.put(StringNonKey.FoodLastECarbsRule, it.copy(manualGrams = null).toJsonString()) }
+        val edited = state.editorFood
+        if (edited != null) {
+            if (state.editorFavourite != (edited.id in uiState.value.favouriteIds)) setFavourite(edited.id, state.editorFavourite)
+        } else if (state.editorFavourite) pendingFavourite = PendingFavourite(name, uiState.value.foods.map { it.id }.toSet())
+        _uiState.update { it.copy(showEditor = false) }
+        loadData()
     }
 
     /** Ask the master to remove the food in the editor. It describes the removal, and the user confirms it. */
@@ -267,6 +313,8 @@ data class FoodManagementUiState(
     val searchQuery: String = "",
     val filterCategory: String? = null,
     val filterSubCategory: String? = null,
+    val favouriteIds: Set<Long> = emptySet(),
+    val showFavouritesOnly: Boolean = false,
     val allCategories: List<String> = emptyList(),
     val allSubCategories: List<String> = emptyList(),
     // Editor
@@ -275,15 +323,40 @@ data class FoodManagementUiState(
     val editorName: String = "",
     val editorCategory: String = "",
     val editorSubCategory: String = "",
-    val editorPortion: String = "",
+    val editorPortion: String = "100",
     val editorUnit: String = "g",
+    val editorAskAmount: Boolean = true,
     val editorCarbs: String = "",
     val editorFat: String = "",
     val editorProtein: String = "",
     val editorEnergy: String = "",
     val editorSaveAttempted: Boolean = false,
-    val isSaving: Boolean = false,
     // Whether food can be changed here, and why not (null when it can). Closed until the state is known.
     val editAllowed: Boolean = false,
     val readOnlyReason: String? = null,
-)
+    val editorSaving: Boolean = false,
+    val editorSaveFailed: Boolean = false,
+    val editorUseECarbs: Boolean = false,
+    val editorECarbsRule: FoodECarbsRule = FoodECarbsRule(),
+    val editorFavourite: Boolean = false,
+) {
+    val editorUnitOrDefault: String get() = editorUnit.trim().ifBlank { "g" }
+
+    val editorPreview: FD get() = FD(
+        name = editorName, portion = editorPortion.toDoubleOrNull() ?: 0.0, unit = editorUnitOrDefault, askAmount = editorAskAmount,
+        carbs = editorCarbs.toIntOrNull() ?: 0, fat = editorFat.toIntOrNull(), protein = editorProtein.toIntOrNull()
+    )
+
+    val editorWeightGrams: Double? get() = editorPortion.toDoubleOrNull()?.let { weightInGrams(it, editorUnitOrDefault) }
+
+    val editorCanSave: Boolean get() {
+        val maxNutrient = editorWeightGrams
+        fun nutrient(value: String): Boolean =
+            value.isBlank() || value.toIntOrNull()?.let { it >= 0 && (maxNutrient == null || it <= maxNutrient) } == true
+        val portionValid = editorPortion.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true
+        return editorName.isNotBlank() && portionValid && nutrient(editorCarbs) &&
+            nutrient(editorFat) && nutrient(editorProtein) &&
+            (editorEnergy.isBlank() || editorEnergy.toIntOrNull()?.let { it >= 0 } == true) &&
+            (!editorUseECarbs || (editorECarbsRule.isValid && editorPreview.canUse(editorECarbsRule)))
+    }
+}

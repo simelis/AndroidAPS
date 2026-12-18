@@ -2,7 +2,6 @@ package app.aaps.plugins.configuration.configBuilder
 
 import app.aaps.core.data.model.SceneLifecycle
 import app.aaps.core.data.pump.defs.PumpType
-import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.alerts.EatReminder
 import app.aaps.core.interfaces.alerts.EatReminderState
 import app.aaps.core.interfaces.configuration.Config
@@ -10,7 +9,6 @@ import app.aaps.core.interfaces.configuration.RunningConfigurationKeys
 import app.aaps.core.interfaces.constraints.ConstraintsChecker
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
-import app.aaps.core.interfaces.notifications.NotificationId
 import app.aaps.core.interfaces.notifications.NotificationManager
 import app.aaps.core.interfaces.nsclient.NSClientRepository
 import app.aaps.core.interfaces.plugin.ActivePlugin
@@ -19,9 +17,7 @@ import app.aaps.core.interfaces.pump.VirtualPump
 import app.aaps.core.interfaces.pump.defs.fillFor
 import app.aaps.core.interfaces.scenes.ActiveSceneSnapshot
 import app.aaps.core.interfaces.scenes.ActiveSceneSync
-import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.keys.BooleanNonKey
-import app.aaps.core.keys.LongNonKey
 import app.aaps.core.keys.StringKey
 import app.aaps.core.keys.StringNonKey
 import app.aaps.core.keys.interfaces.BooleanNonPreferenceKey
@@ -38,7 +34,6 @@ import app.aaps.core.nssdk.localmodel.configuration.NSEatReminder
 import app.aaps.core.nssdk.localmodel.configuration.NSRunningConfiguration
 import app.aaps.core.objects.extensions.toJson
 import app.aaps.core.objects.extensions.toScene
-import app.aaps.plugins.configuration.ConfigurationStrings
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
@@ -63,8 +58,7 @@ class RunningConfigurationImpl(
     private val notificationManager: NotificationManager,
     private val nsClientRepository: NSClientRepository,
     private val constraintsChecker: ConstraintsChecker,
-    private val eatReminder: EatReminder,
-    private val dateUtil: DateUtil
+    private val eatReminder: EatReminder
 ) : RunningConfiguration, RunningConfigurationKeys {
 
     // Omit null fields so the frequently-published hot doc stays small.
@@ -189,27 +183,6 @@ class RunningConfigurationImpl(
     // Runtime state — published to the separate "hot" doc, not the cold config doc.
     override fun hotKeys(): List<NonPreferenceKey> = listOf(StringNonKey.ActiveScene, StringNonKey.EatReminder)
 
-    /**
-     * Warns when this client runs another AAPS version than the master. The master's settings doc comes with every
-     * push and every settings load, many times a day, so the warning is posted at most once a day: posted each
-     * time, it came back right after the user dismissed it. When the versions match again, a warning still shown
-     * goes away, and the next difference is told at once.
-     */
-    private fun checkVersion(masterVersion: String) {
-        if (sameAppVersion(config.VERSION_NAME, masterVersion)) {
-            if (preferences.get(LongNonKey.NsClientVersionWarnedAt) != 0L) {
-                notificationManager.dismiss(NotificationId.NSCLIENT_VERSION_DOES_NOT_MATCH)
-                preferences.put(LongNonKey.NsClientVersionWarnedAt, 0L)
-            }
-            return
-        }
-        val now = dateUtil.now()
-        // A warning "in the future" means the clock went back: warn now rather than stay quiet for longer than a day
-        if (now - preferences.get(LongNonKey.NsClientVersionWarnedAt) in 0 until VERSION_WARNING_INTERVAL_MS) return
-        notificationManager.post(NotificationId.NSCLIENT_VERSION_DOES_NOT_MATCH, ConfigurationStrings.nsclient_version_does_not_match)
-        preferences.put(LongNonKey.NsClientVersionWarnedAt, now)
-    }
-
     // called in NSClient mode only — apply the cold config doc (everything except the hot state).
     override fun applyCold(configuration: NSRunningConfiguration) {
         if (!config.AAPSCLIENT) {
@@ -217,10 +190,7 @@ class RunningConfigurationImpl(
             return
         }
 
-        configuration.version?.let { masterVersion ->
-            nsClientRepository.addLog("◄ VERSION", "Received AAPS version $masterVersion")
-            checkVersion(masterVersion)
-        }
+        configuration.version?.let { nsClientRepository.addLog("◄ VERSION", "Received AAPS version $it") }
         // APS/Sensitivity/Smoothing/Calibration selection is adopted via the synced ActivePlugin* keys
         // (applied below in syncedPrefs → ConfigBuilder's key observer performs the switch).
 
@@ -276,21 +246,3 @@ class RunningConfigurationImpl(
         )
 
 }
-
-/** How often a client warns at most that its AAPS version differs from the master's. */
-private val VERSION_WARNING_INTERVAL_MS = T.days(1).msecs()
-
-/**
- * The ending a build flavour adds to the version name (see app/build.gradle.kts): "-pumpcontrol", "-aapsclient",
- * "-aapsclient2", "-aapsclient3". The full build has none.
- */
-private val FLAVOUR_ENDING = Regex("""-(pumpcontrol|aapsclient\d*)$""")
-
-/**
- * True when [client] and [master] are the same AAPS version. The flavour ending is not part of the version, so it is
- * left out on both sides: "4.0.2-dev-a-aapsclient" and "4.0.2-dev-a-pumpcontrol" match. The rest must be equal.
- * Before, the client checked only that its name starts with the master's: a pump control master never matched,
- * and "4.0.10" passed for a master on "4.0.1".
- */
-internal fun sameAppVersion(client: String, master: String): Boolean =
-    client.replace(FLAVOUR_ENDING, "") == master.replace(FLAVOUR_ENDING, "")

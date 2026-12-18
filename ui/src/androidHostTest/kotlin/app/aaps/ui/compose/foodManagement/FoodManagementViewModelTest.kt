@@ -1,6 +1,8 @@
 package app.aaps.ui.compose.foodManagement
 
 import app.aaps.core.data.model.FD
+import app.aaps.core.data.model.FoodECarbsMethod
+import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.model.IDs
 import app.aaps.core.data.ue.Sources
 import app.aaps.core.interfaces.bolus.BatchAction
@@ -14,26 +16,34 @@ import app.aaps.core.interfaces.resources.TextResolver
 import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.rx.events.EventShowDialog
 import app.aaps.core.interfaces.sync.NsClient
+import app.aaps.core.keys.BooleanNonKey
+import app.aaps.core.keys.StringNonKey
 import app.aaps.core.keys.interfaces.ClientRole
+import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.ui.CoreUiStrings
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.util.Locale
 import org.mockito.Mock
 import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -47,6 +57,7 @@ internal class FoodManagementViewModelTest {
     @Mock private lateinit var rh: TextResolver
     @Mock private lateinit var rxBus: RxBus
     @Mock private lateinit var config: Config
+    @Mock private lateinit var preferences: Preferences
 
     private val dispatcher = StandardTestDispatcher()
     private val paired = MutableStateFlow(true)
@@ -72,6 +83,8 @@ internal class FoodManagementViewModelTest {
         whenever(rh.gs(CoreUiStrings.add_food)).thenReturn("Add Food")
         whenever(rh.gs(CoreUiStrings.edit_food)).thenReturn("Edit Food")
         whenever(rh.gs(CoreUiStrings.removerecord)).thenReturn("Remove")
+        whenever(preferences.get(StringNonKey.FoodLastECarbsRule)).thenReturn("")
+        whenever(preferences.get(StringNonKey.FoodFavourites)).thenReturn("")
     }
 
     @AfterEach
@@ -79,7 +92,7 @@ internal class FoodManagementViewModelTest {
 
     private fun build(client: Boolean): FoodManagementViewModel {
         whenever(config.AAPSCLIENT).thenReturn(client)
-        return FoodManagementViewModel(persistenceLayer, aapsLogger, batchExecutor, nsClient, rh, rxBus, config).also { sut = it }
+        return FoodManagementViewModel(persistenceLayer, aapsLogger, batchExecutor, nsClient, rh, rxBus, config, preferences).also { sut = it }
     }
 
     private fun runPending() = dispatcher.scheduler.advanceUntilIdle()
@@ -240,7 +253,7 @@ internal class FoodManagementViewModelTest {
         assertThat(save.fat).isNull()
         verify(persistenceLayer, never()).insertOrUpdateFood(any())
         assertThat(sut.uiState.value.showEditor).isFalse()
-        assertThat(sut.uiState.value.isSaving).isFalse()
+        assertThat(sut.uiState.value.editorSaving).isFalse()
     }
 
     @Test
@@ -289,5 +302,283 @@ internal class FoodManagementViewModelTest {
         assertThat(remove.records).containsExactly(BatchAction.Remove.Ref(nsId = "f1", localId = 3))
         assertThat(sut.removal.confirmation.value?.id).isEqualTo(9)
         assertThat(sut.uiState.value.showEditor).isFalse()
+    }
+
+    // ----- The eCarbs formula, amounts and favourites -----
+
+    /** The master stores every save, as the real one does. */
+    private fun masterStores() = runBlocking<Unit> {
+        whenever(batchExecutor.prepare(any(), eq(Sources.Food), any())).thenReturn(ActionProgress.Prepared(id = 7))
+        whenever(batchExecutor.commit(eq(7L), eq(Sources.Food), any(), any())).thenReturn(ActionProgress.Applied)
+    }
+
+    private fun sentSaves(count: Int = 1): List<BatchAction.FoodSave> = runBlocking {
+        val captor = argumentCaptor<List<BatchAction>>()
+        verify(batchExecutor, times(count)).prepare(captor.capture(), eq(Sources.Food), any())
+        captor.allValues.map { it.single() as BatchAction.FoodSave }
+    }
+
+    @Test
+    fun `a food is edited as saved, with its own amount and nutrients`() {
+        build(client = false)
+        sut.openEditor(FD(id = 7, name = "Meal", portion = 200.0, carbs = 50, protein = 20, fat = 10, energy = 1000, askAmount = false))
+        assertThat(sut.uiState.value.editorPortion).isEqualTo("200")
+        assertThat(sut.uiState.value.editorUnit).isEqualTo("g")
+        assertThat(sut.uiState.value.editorCarbs).isEqualTo("50")
+        assertThat(sut.uiState.value.editorEnergy).isEqualTo("1000")
+        assertThat(sut.uiState.value.editorAskAmount).isFalse()
+        assertThat(sut.uiState.value.editorCanSave).isTrue()
+    }
+
+    @Test
+    fun `a new food starts as 100 g, asked for every time`() {
+        build(client = false)
+        sut.openEditor()
+        assertThat(sut.uiState.value.editorPortion).isEqualTo("100")
+        assertThat(sut.uiState.value.editorUnit).isEqualTo("g")
+        assertThat(sut.uiState.value.editorAskAmount).isTrue()
+    }
+
+    @Test
+    fun `foods in pieces keep their unit and nutrients and need no weight`() {
+        build(client = false)
+        sut.openEditor(FD(id = 7, name = "Meal", portion = 2.0, unit = "pieces", carbs = 50, protein = 20, fat = 10))
+        assertThat(sut.uiState.value.editorPortion).isEqualTo("2")
+        assertThat(sut.uiState.value.editorUnit).isEqualTo("pieces")
+        assertThat(sut.uiState.value.editorCanSave).isTrue()
+        sut.updateEditorPortion("NaN")
+        assertThat(sut.uiState.value.editorCanSave).isFalse()
+    }
+
+    @Test
+    fun `an amount with decimals opens unchanged and can be saved on a comma locale`() {
+        build(client = false)
+        val locale = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("lt"))
+        try {
+            sut.openEditor(FD(id = 7, name = "Meal", portion = 2.25, unit = "pieces", carbs = 50))
+            assertThat(sut.uiState.value.editorPortion).isEqualTo("2.25")
+            assertThat(sut.uiState.value.editorCanSave).isTrue()
+        } finally {
+            Locale.setDefault(locale)
+        }
+    }
+
+    @Test
+    fun `a new amount or unit keeps the nutrients and clears only a fixed eCarbs amount`() {
+        build(client = false)
+        val rule = FoodECarbsRule(method = FoodECarbsMethod.FPU, durationHours = 3, manualGrams = 5.0)
+        sut.openEditor(FD(id = 7, name = "Meal", portion = 2.0, unit = "pieces", carbs = 50, protein = 20, fat = 10, eCarbsRule = rule))
+
+        sut.updateEditorPortion("3")
+        assertThat(sut.uiState.value.editorCarbs).isEqualTo("50")
+        assertThat(sut.uiState.value.editorECarbsRule.manualGrams).isNull()
+        assertThat(sut.uiState.value.editorECarbsRule.method).isEqualTo(FoodECarbsMethod.FPU)
+
+        sut.updateEditorECarbsRule(rule)
+        sut.updateEditorUnit("slices")
+        assertThat(sut.uiState.value.editorECarbsRule.manualGrams).isNull()
+    }
+
+    @Test
+    fun `no nutrient may weigh more than a food in grams or kg`() {
+        build(client = false)
+        sut.openEditor(FD(id = 7, name = "Slice", portion = 25.0, carbs = 20, protein = 2, fat = 1))
+        assertThat(sut.uiState.value.editorCanSave).isTrue()
+        sut.updateEditorCarbs("30")
+        assertThat(sut.uiState.value.editorCanSave).isFalse()
+        sut.updateEditorUnit("kg")
+        assertThat(sut.uiState.value.editorCanSave).isTrue()
+        sut.updateEditorUnit("pieces")
+        sut.updateEditorCarbs("300")
+        assertThat(sut.uiState.value.editorCanSave).isTrue()
+    }
+
+    @Test
+    fun `the eCarbs formula and the ask amount choice are sent to the master`() {
+        masterStores()
+        build(client = true)
+        runPending()
+        sut.openEditor()
+        sut.updateEditorAskAmount(false)
+        sut.updateEditorName("Slice")
+        sut.updateEditorPortion("30")
+        sut.updateEditorCarbs("15")
+        sut.updateEditorProtein("12")
+        sut.updateEditorFat("5")
+        sut.updateEditorECarbsEnabled(true)
+        val rule = FoodECarbsRule(method = FoodECarbsMethod.FPU, durationHours = 3, manualGrams = 7.5)
+        sut.updateEditorECarbsRule(rule)
+
+        sut.saveFood()
+        runPending()
+
+        val save = sentSaves().single()
+        assertThat(save.askAmount).isFalse()
+        assertThat(save.portion).isEqualTo(30.0)
+        assertThat(save.unit).isEqualTo("g")
+        assertThat(save.eCarbsRule).isEqualTo(rule)
+        runBlocking { verify(persistenceLayer, never()).insertOrUpdateFood(any()) }
+        assertThat(sut.uiState.value.showEditor).isFalse()
+        // A fixed amount belongs to one food, so it is not carried to the next one
+        verify(preferences).put(StringNonKey.FoodLastECarbsRule, rule.copy(manualGrams = null).toJsonString())
+    }
+
+    @Test
+    fun `disabling a saved rule removes it and unrelated edits keep it`() {
+        masterStores()
+        build(client = false)
+        runPending()
+        val rule = FoodECarbsRule(method = FoodECarbsMethod.FPU, durationHours = 3)
+        val food = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25, fat = 5, protein = 10, eCarbsRule = rule)
+        sut.openEditor(food)
+        sut.updateEditorName("Renamed meal")
+        sut.saveFood()
+        runPending()
+        sut.openEditor(food)
+        sut.updateEditorECarbsEnabled(false)
+        sut.saveFood()
+        runPending()
+
+        val saves = sentSaves(2)
+        assertThat(saves[0].eCarbsRule).isEqualTo(rule)
+        assertThat(saves[1].eCarbsRule).isNull()
+    }
+
+    @Test
+    fun `favourites are saved and the favourites filter shows only them`() {
+        val apple = FD(id = 1, name = "Apple", portion = 100.0, carbs = 12)
+        val bread = FD(id = 2, name = "Bread", portion = 100.0, carbs = 50)
+        runBlocking { whenever(persistenceLayer.getFoods()).thenReturn(listOf(apple, bread)) }
+        build(client = false)
+        val collector = TestScope(dispatcher)
+        sut.filteredFoods.launchIn(collector)
+        runPending()
+
+        sut.toggleFavourite(bread)
+        sut.setShowFavouritesOnly(true)
+        runPending()
+
+        verify(preferences).put(StringNonKey.FoodFavourites, "2")
+        verify(preferences).put(BooleanNonKey.FoodShowFavouritesOnly, true)
+        assertThat(sut.filteredFoods.value).containsExactly(bread)
+
+        sut.toggleFavourite(bread)
+        runPending()
+        verify(preferences).put(StringNonKey.FoodFavourites, "")
+        assertThat(sut.filteredFoods.value).isEmpty()
+        collector.cancel()
+    }
+
+    @Test
+    fun `the editor star marks a new food as favourite when it is in the database`() {
+        masterStores()
+        val soup = FD(id = 19, name = "Soup", portion = 100.0, carbs = 5)
+        runBlocking { whenever(persistenceLayer.getFoods()).thenReturn(emptyList(), listOf(soup)) }
+        build(client = false)
+        runPending()
+        sut.openEditor()
+        sut.updateEditorName("Soup")
+        sut.updateEditorCarbs("5")
+        sut.updateEditorFavourite(true)
+        verify(preferences, never()).put(eq(StringNonKey.FoodFavourites), any<String>())
+
+        sut.saveFood()
+        runPending()
+
+        verify(preferences).put(StringNonKey.FoodFavourites, "19")
+        assertThat(sut.uiState.value.favouriteIds).containsExactly(19L)
+    }
+
+    @Test
+    fun `the editor star shows and removes an existing favourite, and Cancel keeps it`() {
+        masterStores()
+        whenever(preferences.get(StringNonKey.FoodFavourites)).thenReturn("7")
+        val food = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25)
+        runBlocking { whenever(persistenceLayer.getFoods()).thenReturn(listOf(food)) }
+        build(client = false)
+        runPending()
+
+        sut.openEditor(food)
+        assertThat(sut.uiState.value.editorFavourite).isTrue()
+        sut.updateEditorFavourite(false)
+        sut.closeEditor()
+        assertThat(sut.uiState.value.favouriteIds).containsExactly(7L)
+
+        sut.openEditor(food)
+        sut.updateEditorFavourite(false)
+        sut.saveFood()
+        runPending()
+        verify(preferences).put(StringNonKey.FoodFavourites, "")
+        assertThat(sut.uiState.value.favouriteIds).isEmpty()
+    }
+
+    @Test
+    fun `saved favourites and the filter choice are read on start`() {
+        whenever(preferences.get(StringNonKey.FoodFavourites)).thenReturn("3, 7,bad")
+        whenever(preferences.get(BooleanNonKey.FoodShowFavouritesOnly)).thenReturn(true)
+        build(client = false)
+        assertThat(sut.uiState.value.favouriteIds).containsExactly(3L, 7L)
+        assertThat(sut.uiState.value.showFavouritesOnly).isTrue()
+    }
+
+    @Test
+    fun `a food without a formula starts from the last saved formula but leaves it off`() {
+        val last = FoodECarbsRule(method = FoodECarbsMethod.MODIFIED_FPU, delayMinutes = 60, durationHours = 4, carbsNowPercent = 80)
+        whenever(preferences.get(StringNonKey.FoodLastECarbsRule)).thenReturn(last.toJsonString())
+        build(client = false)
+        sut.openEditor(FD(id = 3, name = "Bread", portion = 100.0, carbs = 50, fat = 2, protein = 8))
+        assertThat(sut.uiState.value.editorECarbsRule).isEqualTo(last)
+        assertThat(sut.uiState.value.editorUseECarbs).isFalse()
+    }
+
+    @Test
+    fun `a food with its own formula keeps it`() {
+        val own = FoodECarbsRule(method = FoodECarbsMethod.FPU, durationHours = 3)
+        val last = FoodECarbsRule(method = FoodECarbsMethod.MODIFIED_FPU, durationHours = 4)
+        whenever(preferences.get(StringNonKey.FoodLastECarbsRule)).thenReturn(last.toJsonString())
+        build(client = false)
+        sut.openEditor(FD(id = 3, name = "Meal", portion = 100.0, carbs = 25, fat = 5, protein = 10, eCarbsRule = own))
+        assertThat(sut.uiState.value.editorECarbsRule).isEqualTo(own)
+    }
+
+    @Test
+    fun `a fixed amount saves without protein and fat`() {
+        build(client = false)
+        sut.openEditor()
+        sut.updateEditorName("Sauce")
+        sut.updateEditorCarbs("10")
+        sut.updateEditorECarbsRule(FoodECarbsRule(durationHours = 3, manualGrams = 5.0))
+        sut.updateEditorECarbsEnabled(true)
+        assertThat(sut.uiState.value.editorCanSave).isTrue()
+        sut.updateEditorECarbsRule(FoodECarbsRule(method = FoodECarbsMethod.FPU, durationHours = 3))
+        assertThat(sut.uiState.value.editorCanSave).isFalse()
+        sut.updateEditorFat("5")
+        assertThat(sut.uiState.value.editorCanSave).isTrue()
+    }
+
+    @Test
+    fun `invalid nutrients or incomplete enabled rules cannot save`() {
+        masterStores()
+        build(client = false)
+        runPending()
+        sut.openEditor()
+        sut.updateEditorName("Meal")
+        sut.updateEditorCarbs("-1")
+        sut.saveFood()
+        sut.updateEditorCarbs("20")
+        sut.updateEditorECarbsEnabled(true)
+        sut.saveFood()
+        runPending()
+        runBlocking { verify(batchExecutor, never()).prepare(any(), any(), any()) }
+        assertThat(sut.uiState.value.showEditor).isTrue()
+    }
+
+    @Test
+    fun `changing protein or fat clears the fixed amount`() {
+        build(client = false)
+        sut.updateEditorECarbsRule(FoodECarbsRule(durationHours = 3, manualGrams = 5.0))
+        sut.updateEditorProtein("20")
+        assertThat(sut.uiState.value.editorECarbsRule.manualGrams).isNull()
     }
 }

@@ -119,6 +119,25 @@ class SyncNsFoodTransactionTest {
     }
 
     @Test
+    fun `a new eCarbs formula or ask amount choice from Nightscout updates the food`() = runTest {
+        val existing = createFood(id = 1, nsId = "ns-123", name = "Pizza", carbs = 30)
+        val food = createFood(id = 0, nsId = "ns-123", name = "Pizza", carbs = 30).apply {
+            eCarbsRuleJson = """{"method":"FPU","durationHours":3}"""
+            askAmount = false
+        }
+        whenever(foodDao.findByNSId("ns-123")).thenReturn(existing)
+
+        val transaction = SyncNsFoodTransaction(listOf(food))
+        transaction.database = database
+        val result = transaction.run()
+
+        assertThat(result.updated).containsExactly(existing)
+        assertThat(existing.eCarbsRuleJson).isEqualTo(food.eCarbsRuleJson)
+        assertThat(existing.askAmount).isFalse()
+        verify(foodDao).updateExistingEntry(existing)
+    }
+
+    @Test
     fun `invalidates food when valid becomes invalid`() = runTest {
         val food = createFood(id = 0, nsId = "ns-123", name = "Apple", carbs = 15, isValid = false)
         val existing = createFood(id = 1, nsId = "ns-123", name = "Apple", carbs = 15, isValid = true)

@@ -3,6 +3,8 @@ package app.aaps.implementation.bolus
 import app.aaps.core.data.model.BS
 import app.aaps.core.data.model.CAL
 import app.aaps.core.data.model.FD
+import app.aaps.core.data.model.FoodECarbsMethod
+import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.model.IDs
 import app.aaps.core.data.ue.Action
 import app.aaps.core.data.ue.Sources
@@ -29,6 +31,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -249,6 +252,39 @@ class MasterRecordWriterTest : TestBaseWithProfile() {
         assertThat(captor.firstValue.id).isEqualTo(0L)
         assertThat(captor.firstValue.ids.nightscoutId).isNull()
         assertThat(captor.firstValue.name).isEqualTo("Pear")
+    }
+
+    @Test
+    fun `a change stores the eCarbs settings that the client sends`() = runTest {
+        val rule = FoodECarbsRule(method = FoodECarbsMethod.FPU, durationHours = 3)
+        whenever(persistenceLayer.getFoods()).thenReturn(listOf(apple.copy(eCarbsRule = FoodECarbsRule(durationHours = 5))))
+
+        sut.saveFoods(listOf(save(BatchAction.Remove.Ref(nsId = "f1")).copy(askAmount = false, eCarbsRule = rule)), Sources.NSClient) { }
+        sut.saveFoods(listOf(save(BatchAction.Remove.Ref(nsId = "f1")).copy(askAmount = true, eCarbsRule = null)), Sources.NSClient) { }
+
+        val captor = argumentCaptor<FD>()
+        verify(persistenceLayer, times(2)).insertOrUpdateFood(captor.capture())
+        assertThat(captor.firstValue.askAmount).isFalse()
+        assertThat(captor.firstValue.eCarbsRule).isEqualTo(rule)
+        assertThat(captor.secondValue.askAmount).isTrue()
+        assertThat(captor.secondValue.eCarbsRule).isNull()
+    }
+
+    /** A client that does not know the eCarbs settings sends none: they must not be lost. */
+    @Test
+    fun `a change from a client without eCarbs settings keeps the stored ones`() = runTest {
+        val rule = FoodECarbsRule(method = FoodECarbsMethod.FPU, durationHours = 3)
+        whenever(persistenceLayer.getFoods()).thenReturn(listOf(apple.copy(askAmount = false, eCarbsRule = rule)))
+
+        sut.saveFoods(listOf(save(BatchAction.Remove.Ref(nsId = "f1"))), Sources.NSClient) { }
+        sut.saveFoods(listOf(save(food = null, name = "Pear").copy(unit = "pcs")), Sources.NSClient) { }
+
+        val captor = argumentCaptor<FD>()
+        verify(persistenceLayer, times(2)).insertOrUpdateFood(captor.capture())
+        assertThat(captor.firstValue.askAmount).isFalse()
+        assertThat(captor.firstValue.eCarbsRule).isEqualTo(rule)
+        // A new food: only a food in g or kg asks for the amount every time
+        assertThat(captor.secondValue.askAmount).isFalse()
     }
 
     /** Storing it again would bring back a food that someone removed. */

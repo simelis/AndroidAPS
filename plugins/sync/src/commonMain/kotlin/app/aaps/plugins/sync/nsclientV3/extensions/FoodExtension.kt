@@ -1,6 +1,7 @@
 package app.aaps.plugins.sync.nsclientV3.extensions
 
 import app.aaps.core.data.model.FD
+import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.model.IDs
 import app.aaps.core.nssdk.localmodel.food.NSFood
 import kotlin.time.Clock
@@ -19,6 +20,9 @@ fun NSFood.toFood(): FD =
         energy = energy,
         unit = unit,
         gi = gi,
+        eCarbsRule = FoodECarbsRule.fromJson(aapsECarbsRule),
+        // A food that does not say: only a food in g or kg asks for the amount every time
+        askAmount = aapsAskAmount ?: FD.isWeightUnit(unit),
         ids = IDs(nightscoutId = identifier)
     )
 
@@ -36,5 +40,7 @@ fun FD.toNSFood(): NSFood =
         energy = energy,
         unit = unit,
         gi = gi,
+        aapsECarbsRule = eCarbsRule?.toJson(),
+        aapsAskAmount = askAmount,
         identifier = ids.nightscoutId,
     )
