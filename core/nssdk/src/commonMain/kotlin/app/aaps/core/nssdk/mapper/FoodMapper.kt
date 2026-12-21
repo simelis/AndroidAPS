@@ -3,6 +3,7 @@ package app.aaps.core.nssdk.mapper
 import app.aaps.core.nssdk.localmodel.food.NSFood
 import app.aaps.core.nssdk.nsSdkJson
 import app.aaps.core.nssdk.remotemodel.RemoteFood
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -40,7 +41,9 @@ internal fun RemoteFood.toNSFood(): NSFood? {
                 fat = fat,
                 protein = protein,
                 energy = energy,
-                gi = gi
+                gi = gi,
+                aapsECarbsRule = aapsECarbsRule,
+                aapsAskAmount = aapsAskAmount
             )
 
         else   -> return null
@@ -63,6 +66,9 @@ internal fun NSFood.toFoodChanges(): JsonObject = buildJsonObject {
     put("protein", protein)
     put("energy", energy)
     put("gi", gi)
+    // The eCarbs formula of AAPS. The Nightscout food editor does not show these fields and keeps them.
+    put("aapsECarbsRule", aapsECarbsRule ?: JsonNull)
+    put("aapsAskAmount", aapsAskAmount)
 }
 
 internal fun NSFood.toRemoteFood(): RemoteFood =
@@ -85,5 +91,7 @@ internal fun NSFood.toRemoteFood(): RemoteFood =
         fat = fat,
         protein = protein,
         energy = energy,
-        gi = gi
+        gi = gi,
+        aapsECarbsRule = aapsECarbsRule,
+        aapsAskAmount = aapsAskAmount
     )

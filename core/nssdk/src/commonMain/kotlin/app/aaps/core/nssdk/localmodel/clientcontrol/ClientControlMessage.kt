@@ -296,7 +296,11 @@ data class BatchActionDto(
     val unit: String? = null,
     val fat: Int? = null,
     val protein: Int? = null,
-    val energy: Int? = null
+    val energy: Int? = null,
+    // food_save: the eCarbs settings of the food. [foodAskAmount] is null from a client that does not know them.
+    // [foodECarbsRule] is the formula as JSON, null for no formula.
+    val foodAskAmount: Boolean? = null,
+    val foodECarbsRule: String? = null
 ) {
 
     companion object {

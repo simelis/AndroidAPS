@@ -402,7 +402,14 @@ class MasterRecordWriter(
                 fat = save.fat,
                 protein = save.protein,
                 energy = save.energy
-            )
+            ).let { food ->
+                // A sender that does not know the eCarbs settings keeps the stored ones. A new food from it gets the
+                // default: only a food in g or kg asks for the amount every time.
+                val askAmount = save.askAmount
+                if (askAmount != null) food.copy(askAmount = askAmount, eCarbsRule = save.eCarbsRule)
+                else if (stored == null) food.copy(askAmount = FD.isWeightUnit(save.unit))
+                else food
+            }
             persistenceLayer.insertOrUpdateFood(food)
             uel.log(action = Action.FOOD, source = source, note = save.name)
         }

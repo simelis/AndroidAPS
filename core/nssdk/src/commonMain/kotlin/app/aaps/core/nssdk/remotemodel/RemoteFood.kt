@@ -2,6 +2,7 @@ package app.aaps.core.nssdk.remotemodel
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 /**
  * Depending on the type, different other fields are present.
@@ -31,6 +32,8 @@ internal data class RemoteFood(
     // instead of failing the whole page. See RoundedIntSerializer.
     @SerialName("carbs") @Serializable(with = RoundedIntSerializer::class) val carbs: Int = 0,
     @SerialName("gi") @Serializable(with = RoundedIntSerializer::class) val gi: Int? = null,
+    @SerialName("aapsECarbsRule") val aapsECarbsRule: JsonElement? = null,
+    @SerialName("aapsAskAmount") val aapsAskAmount: Boolean? = null,
     @SerialName("energy") @Serializable(with = RoundedIntSerializer::class) val energy: Int? = null,
     @SerialName("protein") @Serializable(with = RoundedIntSerializer::class) val protein: Int? = null,
     @SerialName("fat") @Serializable(with = RoundedIntSerializer::class) val fat: Int? = null,

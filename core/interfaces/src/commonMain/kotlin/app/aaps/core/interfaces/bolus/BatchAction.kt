@@ -1,5 +1,6 @@
 package app.aaps.core.interfaces.bolus
 
+import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.model.HasIDs
 import app.aaps.core.data.model.ICfg
 import app.aaps.core.data.model.RM
@@ -209,6 +210,9 @@ sealed interface BatchAction {
      * [food] is null for a new food. For a change, the master finds its own copy by [Remove.Ref] (Nightscout id, or
      * the local id on the master's own screen) and refuses the change when it does not have the food. The values
      * replace the stored ones. The master keeps the fields that the screen does not show (the glycemic index).
+     *
+     * [askAmount] and [eCarbsRule] are the eCarbs settings of the food. [askAmount] is null when the sender does not
+     * know these settings (an older client): the master then keeps the stored ones.
      */
     data class FoodSave(
         val food: Remove.Ref?,
@@ -220,6 +224,8 @@ sealed interface BatchAction {
         val carbs: Int,
         val fat: Int?,
         val protein: Int?,
-        val energy: Int?
+        val energy: Int?,
+        val askAmount: Boolean? = null,
+        val eCarbsRule: FoodECarbsRule? = null
     ) : BatchAction
 }
