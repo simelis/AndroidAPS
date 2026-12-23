@@ -22,7 +22,7 @@ The amount eaten and changes made for one meal are never saved with the food. Th
 
 - The formula is stored in the food row in the database (`eCarbsRuleJson`, database version 38) and synced as the `aapsECarbsRule` field of the Nightscout food and read into a typed `FoodECarbsRule`. A formula that cannot be read, or is not valid, is treated as no formula. The fixed amount is for the saved amount of the food.
 - **Enter the amount every time** is the `askAmount` column (also database version 38) and the `aapsAskAmount` field in Nightscout. The 37 to 38 migration sets it the way foods were used before: a food in g, gram, grams or kg is asked every time, any other starts at its portion. A food from Nightscout without the field (made in the web editor) gets the same rule.
-- **Sync.** The formula and the amount setting go with the food changes that AAPS uploads, and a download takes them over like the other fields. A missing field in an update keeps the old value on the server, so "no formula" is sent as `aapsECarbsRule: null`. The Nightscout web editor removes unknown fields when it saves a food, so edit foods with a formula in AAPS.
+- **Sync.** The formula and the amount setting go with the food changes that the master uploads (they are in the PATCH of a changed food), and a download takes them over like the other fields. A client sends them to the master in `BatchAction.FoodSave`. A missing field in an update keeps the old value on the server, so "no formula" is sent as `aapsECarbsRule: null`. The Nightscout web editor removes unknown fields when it saves a food, so edit foods with a formula in AAPS.
 
 ## Calculation
 

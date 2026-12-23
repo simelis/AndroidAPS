@@ -43,13 +43,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,17 +59,15 @@ import app.aaps.core.data.format.NumberFormat
 import app.aaps.core.data.model.FD
 import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.interfaces.InterfacesStrings
-import app.aaps.core.keys.interfaces.ClientRole
 import app.aaps.core.ui.CoreUiStrings
 import app.aaps.core.ui.compose.AapsSearchField
 import app.aaps.core.ui.compose.AapsSpacing
 import app.aaps.core.ui.compose.AapsTopAppBar
-import app.aaps.core.ui.compose.LocalSnackbarHostState
 import app.aaps.core.ui.compose.MasterOfflineBanner
 import app.aaps.core.ui.compose.clearFocusOnTap
 import app.aaps.core.ui.compose.consumeOverscroll
+import app.aaps.core.ui.compose.dialogs.RecordRemovalDialog
 import app.aaps.core.ui.compose.icons.IcCalculator
-import app.aaps.core.ui.compose.masterEditingEnabled
 import app.aaps.core.ui.compose.stringResource
 import app.aaps.ui.UiStrings
 
@@ -88,27 +83,9 @@ fun FoodManagementScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val filteredFoods by viewModel.filteredFoods.collectAsStateWithLifecycle()
     val filteredSubCategories by viewModel.filteredSubCategories.collectAsStateWithLifecycle()
-    val snackbarHostState = LocalSnackbarHostState.current
-    val undoLabel = stringResource(CoreUiStrings.undo)
-    val deletedLabel = stringResource(CoreUiStrings.food_deleted)
-    // A client sends its food changes to the master, so it can change foods only while the master is reachable
-    val editingEnabled = masterEditingEnabled(ClientRole.Caregiver)
 
-    // Show undo snackbar when a food is deleted
-    LaunchedEffect(state.undoFood) {
-        state.undoFood?.let {
-            val result = snackbarHostState.showSnackbar(
-                message = deletedLabel,
-                actionLabel = undoLabel,
-                duration = SnackbarDuration.Short
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                viewModel.undoDelete()
-            } else {
-                viewModel.clearUndo()
-            }
-        }
-    }
+    // The master describes a removal and the user confirms it, as on the other record lists
+    RecordRemovalDialog(removal = viewModel.removal, onApplied = {})
 
     Scaffold(
         topBar = {
@@ -127,8 +104,10 @@ fun FoodManagementScreen(
             )
         },
         floatingActionButton = {
-            if (editingEnabled) FloatingActionButton(onClick = { viewModel.openEditor() }) {
-                Icon(Icons.Filled.Add, contentDescription = stringResource(CoreUiStrings.add))
+            if (state.editAllowed) {
+                FloatingActionButton(onClick = { viewModel.openEditor() }) {
+                    Icon(Icons.Filled.Add, contentDescription = stringResource(CoreUiStrings.add))
+                }
             }
         }
     ) { padding ->
@@ -137,7 +116,17 @@ fun FoodManagementScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            MasterOfflineBanner(editingEnabled = editingEnabled)
+            // Why the food cannot be changed here. The list stays readable and usable for the calculator.
+            state.readOnlyReason?.let { reason ->
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AapsSpacing.extraLarge, vertical = AapsSpacing.medium)
+                )
+            }
             // Filter chips
             FlowRow(
                 modifier = Modifier
@@ -205,7 +194,9 @@ fun FoodManagementScreen(
                             food = food,
                             isFavourite = food.id in state.favouriteIds,
                             onToggleFavourite = { viewModel.toggleFavourite(food) },
-                            onEdit = { viewModel.openEditor(food) },
+                            onEdit = if (state.editAllowed) {
+                                { viewModel.openEditor(food) }
+                            } else null,
                             onCalculate = { onNavigateToWizard(food.id) },
                             onPick = onPickFood?.let { pick -> { pick(food.id) } }
                         )
@@ -237,7 +228,7 @@ fun FoodManagementScreen(
                         { focusManager.clearFocus(); viewModel.deleteAndCloseEditor() }
                     } else null,
                     isEditing = state.editorFood != null,
-                    editingEnabled = editingEnabled,
+                    editingEnabled = state.editAllowed,
                     onPortionChange = viewModel::updateEditorPortion,
                     onUnitChange = viewModel::updateEditorUnit,
                     onAskAmountChange = viewModel::updateEditorAskAmount,
@@ -250,25 +241,29 @@ fun FoodManagementScreen(
     }
 }
 
+/** [onEdit] is null where food cannot be changed: the card then only shows the food, in the same colors. */
 @Composable
 private fun FoodItem(
     food: FD,
     isFavourite: Boolean,
     onToggleFavourite: () -> Unit,
-    onEdit: () -> Unit,
+    onEdit: (() -> Unit)?,
     onCalculate: () -> Unit,
     onPick: (() -> Unit)? = null,
 ) {
     val basis = stringResource(UiStrings.food_portion_amount, food.portion.formatAmount(), food.unit)
     val rule = food.eCarbsRule
     ElevatedCard(
-        onClick = onEdit,
+        onClick = onEdit ?: {},
+        enabled = onEdit != null,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = AapsSpacing.extraLarge)
             .animateContentSize(),
         colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            disabledContentColor = MaterialTheme.colorScheme.onSurface
         )
     ) {
         Row(

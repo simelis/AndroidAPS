@@ -57,4 +57,13 @@ internal class FoodExtensionKtTest {
         assertThat(slice.toNSFood().copy(aapsAskAmount = null).toFood().askAmount).isTrue()
         assertThat(slice.copy(unit = "piece").toNSFood().copy(aapsAskAmount = null).toFood().askAmount).isFalse()
     }
+
+    /** The Nightscout food editor, and a change from AAPS, write "" for no category. */
+    @Test
+    fun anEmptyCategoryIsNoCategory() {
+        val food = NSFood(date = 0L, identifier = "f1", isValid = true, name = "AAA", category = "", subCategory = " ", portion = 10.0, carbs = 5, unit = "g").toFood()
+
+        assertThat(food.category).isNull()
+        assertThat(food.subCategory).isNull()
+    }
 }

@@ -55,7 +55,7 @@ enum class VacuumResult {
     /** The database was compacted. */
     DONE,
 
-    /** It did not fit in memory at first, so old APS results and device statuses were deleted, and then it was compacted. */
+    /** It did not fit in memory at first, so more APS results and old device statuses were deleted, and then it was compacted. */
     DONE_AFTER_TRIM,
 
     /** It did not fit in memory even after that. Trying again soon would only fail the same way. */
@@ -87,8 +87,9 @@ interface PersistenceLayer {
      * Heavy and memory intensive — only call when nothing else is using the DB (e.g. on startup
      * before plugins/loop/sync start). May throw if the DB is busy/locked.
      *
-     * When the database does not fit in memory, APS results and device statuses older than a few days
-     * are deleted and it is tried once more - see [VacuumResult].
+     * VACUUM needs the whole database in memory, so APS results older than a month are deleted first.
+     * When it does not fit even then, APS results and device statuses older than a few days are deleted
+     * and it is tried once more - see [VacuumResult].
      */
     suspend fun vacuumDatabase(): VacuumResult
 
@@ -1572,13 +1573,6 @@ interface PersistenceLayer {
     suspend fun getFoods(): List<FD>
 
     /**
-     * Get food by NS id, also a deleted one
-     *
-     * @return food or null
-     */
-    suspend fun getFoodByNSId(nsId: String): FD?
-
-    /**
      * Get next changed record after id
      *
      * @param id record id
@@ -1592,13 +1586,6 @@ interface PersistenceLayer {
      * @return database record id
      */
     suspend fun getLastFoodId(): Long?
-
-    /**
-     * Let foods edited in AAPS follow NS again once their newest change is uploaded
-     *
-     * @param uploadedUpTo food upload cursor
-     */
-    suspend fun clearUploadedFoodEdits(uploadedUpTo: Long)
 
     /**
      * Insert or update a food record
@@ -1622,10 +1609,9 @@ interface PersistenceLayer {
      * Store records coming from NS to database
      *
      * @param foods list of records
-     * @param lastUploadedId food upload cursor. Foods edited in AAPS after it are not overwritten
      * @return List of inserted/updated/invalidated records
      */
-    suspend fun syncNsFood(foods: List<FD>, lastUploadedId: Long): TransactionResult<FD>
+    suspend fun syncNsFood(foods: List<FD>): TransactionResult<FD>
 
     /**
      * Update NS id' in database

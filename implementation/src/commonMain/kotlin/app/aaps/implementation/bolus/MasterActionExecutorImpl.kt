@@ -3,7 +3,6 @@ package app.aaps.implementation.bolus
 import app.aaps.core.data.configuration.Constants
 import app.aaps.core.data.model.BCR
 import app.aaps.core.data.model.BS
-import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.model.GlucoseUnit
 import app.aaps.core.data.model.ICfg
 import app.aaps.core.data.model.RM
@@ -158,6 +157,8 @@ class MasterActionExecutorImpl(
         val removals: List<BatchAction.Remove> = emptyList(),
         val removeStartEvents: Boolean = false,
         val calibration: BatchAction.Calibration? = null,
+        // Foods to add or to change (food is shared, the master is its only writer); list-handled.
+        val foodSaves: List<BatchAction.FoodSave> = emptyList(),
         val recordOnly: Boolean = false,
         val iCfg: ICfg? = null,
         val bolusTimestamp: Long? = null,
@@ -373,15 +374,6 @@ class MasterActionExecutorImpl(
         val cob = if (inputs.useCob) iobCobCalculator.getCobInfo("WizardPrepare").displayCob ?: 0.0 else 0.0
         val carbsAfterConstraints = constraintChecker.applyCarbsConstraints(ConstraintObject(inputs.carbs, aapsLogger)).value()
         if (carbsAfterConstraints != inputs.carbs) return MasterActionExecutor.PrepareResult.Error(rh.gs(CoreUiStrings.wizard_carbs_constraint))
-        // eCarbs are inputs too: recheck them on the master's limits
-        if (inputs.eCarbsGrams < 0 || constraintChecker.applyCarbsConstraints(ConstraintObject(inputs.eCarbsGrams, aapsLogger)).value() != inputs.eCarbsGrams)
-            return MasterActionExecutor.PrepareResult.Error(rh.gs(CoreUiStrings.wizard_carbs_constraint))
-        // Food rule delay plus the wizard carb time, which is -60..+60 min
-        val delayRange = (FoodECarbsRule.DELAY_MINUTES.first - 60)..(FoodECarbsRule.DELAY_MINUTES.last + 60)
-        if (inputs.eCarbsGrams > 0 && (inputs.eCarbsDurationHours !in FoodECarbsRule.DURATION_HOURS || inputs.eCarbsDelayMinutes !in delayRange))
-            return MasterActionExecutor.PrepareResult.Error(
-                rh.gs(CoreUiStrings.wizard_ecarbs_invalid, FoodECarbsRule.DURATION_HOURS.first, FoodECarbsRule.DURATION_HOURS.last)
-            )
         val pause = pauseSmb() ?: return smbBeingDelivered()
         fun refused(message: String): MasterActionExecutor.PrepareResult {
             smbPause.end(pause)
@@ -401,10 +393,10 @@ class MasterActionExecutorImpl(
         // Nothing to deliver (e.g. BG below target + high IOB, no carbs): reject so the caller shows the standard
         // "no insulin required" instead of an empty confirmation. The guard lives here so every surface that recomputes
         // through this path — phone wizard dialog, client relay, watch — gets it (it was previously only in the wear handler).
-        if (wizard.calculatedTotalInsulin <= 0.0 && wizard.carbs <= 0 && inputs.eCarbsGrams <= 0)
+        if (wizard.calculatedTotalInsulin <= 0.0 && wizard.carbs <= 0)
             return refused(rh.gs(CoreUiStrings.wizard_no_insulin_required))
-        // A limit that leaves no insulin at all, and there are no carbs or eCarbs either: nothing would be given.
-        if (capped && insulinAfterConstraints <= 0.0 && wizard.carbs <= 0 && inputs.eCarbsGrams <= 0)
+        // A limit that leaves no insulin at all, and there are no carbs either: nothing would be given.
+        if (capped && insulinAfterConstraints <= 0.0 && wizard.carbs <= 0)
             return refused(rh.gs(CoreUiStrings.wizard_constraint_bolus_size, wizard.calculatedTotalInsulin))
         // Carbs only: nothing goes to the pump, so nothing to hold back.
         val givesInsulin = baseInsulin > 0.0
@@ -481,6 +473,7 @@ class MasterActionExecutorImpl(
         val removals = actions.filterIsInstance<BatchAction.Remove>() // ≥0; one per record type
         val rse = actions.filterIsInstance<BatchAction.RemoveStartEvents>().firstOrNull() // ≤1 by construction
         val cal = actions.filterIsInstance<BatchAction.Calibration>().firstOrNull() // ≤1 by construction
+        val foodSaves = actions.filterIsInstance<BatchAction.FoodSave>() // ≥0
         val recordOnly = bolus?.recordOnly == true
         // Originating QuickWizard (INSULIN/CARBS mode), resolved on the MASTER's own store so confirm() can mark it used
         // (lastUsed cooldown) here — the master is SOT and republishes the pref; the client never writes it. Null for a
@@ -605,6 +598,9 @@ class MasterActionExecutorImpl(
         // A calibration is checked on the MASTER's sensor data (session, warm-up, BG changing too fast): that is the
         // BG the loop doses on. Refused here, before the user confirms; checked again when it is stored.
         if (cal != null) masterRecordWriter.calibrationRefusal()?.let { return MasterActionExecutor.PrepareResult.Error(it) }
+        // A change of a food that the master does not have is refused: it would bring back a removed food.
+        val foodPlan = if (foodSaves.isNotEmpty()) masterRecordWriter.planFoodSaves(foodSaves) else null
+        foodPlan?.refusal?.let { return MasterActionExecutor.PrepareResult.Error(it) }
         // Removals: the master finds its own copies by Nightscout id. With none of them here there is nothing to
         // confirm — refused with the reason, or a plain no-op when the master's own records were removed meanwhile.
         val removalPlan = if (removals.isNotEmpty()) masterRecordWriter.planRemovals(removals) else null
@@ -612,7 +608,7 @@ class MasterActionExecutorImpl(
             return if (removalPlan.notHave > 0) MasterActionExecutor.PrepareResult.Error(masterRecordWriter.notHaveText(removalPlan.notHave))
             else MasterActionExecutor.PrepareResult.NoAction
         if (insulin <= 0.0 && carbs == 0 && tt == null && ps == null && rm == null && tb == null && eb == null && ctb == null && ceb == null && ia == null && tes.isEmpty() && teEdits.isEmpty() &&
-            removals.isEmpty() && rse == null && cal == null
+            removals.isEmpty() && rse == null && cal == null && foodSaves.isEmpty()
         )
         // Nothing to do after caps/clamps (e.g. negative carbs with no COB to remove): a no-op, NOT a delivery
         // error — the caller renders the neutral "no action selected" message, never the bolus-error title.
@@ -634,14 +630,14 @@ class MasterActionExecutorImpl(
                 tempTarget = tt, profileSwitch = ps, runningMode = rm, recordOnly = recordOnly, iCfg = bolus?.iCfg, bolusTimestamp = bolus?.timestamp?.takeIf { it > 0L },
                 tempBasal = cappedTb, extendedBolus = cappedEb, cancelTempBasal = ctb != null, cancelExtendedBolus = ceb != null,
                 insulinActivate = ia, therapyEvents = tes, therapyEventEdits = teEdits,
-                removals = removals, removeStartEvents = rse != null, calibration = cal,
+                removals = removals, removeStartEvents = rse != null, calibration = cal, foodSaves = foodSaves,
                 caller = caller, requiredRole = actions.requiredRole, smbPause = pause
             )
         )
         // The master is the SOLE author of the confirmation: build the MERGED lines for the whole batch here, so the
         // client renders the master's exact string and a master-local dialog renders the identical one (decision 1).
         val isTtOnly = bolus == null && ps == null && rm == null && cappedTb == null && cappedEb == null && ctb == null && ceb == null && ia == null && tes.isEmpty() && teEdits.isEmpty() &&
-            removals.isEmpty() && rse == null && cal == null
+            removals.isEmpty() && rse == null && cal == null && foodSaves.isEmpty()
         val lines = buildFixedLines(bolus, insulin, carbs, recordOnly) +
             (tt?.let { buildTtLine(it, isTtOnly) } ?: emptyList()) +
             listOfNotNull(runningScene?.takeIf { ttLeftOut }?.let { ConfirmationLine(ConfirmationRole.WARNING, rh.gs(CoreUiStrings.scene_running_temp_target_not_set, it.scene.name)) }) +
@@ -655,7 +651,8 @@ class MasterActionExecutorImpl(
             tes.flatMap { buildTherapyEventLine(it) } +
             teEdits.flatMap { buildTherapyEventEditLine(it) } +
             (removalPlan?.lines ?: emptyList()) +
-            listOfNotNull(rse?.let { masterRecordWriter.removeStartEventsLine() }, cal?.let { masterRecordWriter.calibrationLine(it) })
+            listOfNotNull(rse?.let { masterRecordWriter.removeStartEventsLine() }, cal?.let { masterRecordWriter.calibrationLine(it) }) +
+            (foodPlan?.lines ?: emptyList())
         return MasterActionExecutor.PrepareResult.Preview(insulin, carbs, bolusId, lines = lines, advisorApplies = false, advisorLines = emptyList())
     }
 
@@ -769,6 +766,8 @@ class MasterActionExecutorImpl(
             if (p.removals.isNotEmpty()) masterRecordWriter.remove(p.removals, source)
             if (p.removeStartEvents) masterRecordWriter.removeStartEvents(source)
             p.calibration?.let { masterRecordWriter.addCalibration(it, source, onError) }
+            // Foods: the master stores them (sole writer), the upload shares them; a food removed meanwhile goes to onError.
+            if (p.foodSaves.isNotEmpty()) masterRecordWriter.saveFoods(p.foodSaves, source, onError)
             // A profile switch isn't gated on a dose (a PS-only batch funnels through here with a no-op deliver(0,0)).
             p.profileSwitch?.let { applyProfileSwitch(it, source, onError) }
             // A running-mode change is likewise independent of any dose (an RM-only batch no-ops the deliver(0,0)).
@@ -861,12 +860,8 @@ class MasterActionExecutorImpl(
             withEatReminder(useAlarm && p.carbs > 0, carbTimeOffset.toInt(), onSuccess),
             eCarbs = eCarbsWithBolus
         )
-        // Without insulin there is no bolus to wait for: the eCarbs are stored at once, as the carbs are.
-        // With no carbs either, the eCarbs are the whole meal, so they report the success.
-        if (eCarbs != null && eCarbsWithBolus == null) {
-            val eCarbsSuccess: () -> Unit = if (p.carbs == 0) onSuccess else ({})
-            deliverECarbs(carbs2, eventTime, duration, eCarbsDelay, notes, source, onError, eCarbsSuccess)
-        }
+        // Without insulin there is no bolus to wait for: the eCarbs are stored at once, as the carbs are
+        if (eCarbs != null && eCarbsWithBolus == null) deliverECarbs(carbs2, eventTime, duration, eCarbsDelay, notes, source, onError)
         p.entry?.markAsUsed()
         return MasterActionExecutor.ConfirmResult.Delivered
     }

@@ -272,7 +272,6 @@
     <string name="isf_short">ISF</string>
     <string name="canceling_tbr_failed">Canceling of temporary basal failed</string>
     <string name="canceling_eb_failed">Canceling of extended bolus failed</string>
-    <string name="virtualpump_uploadstatus_title">Upload pump status to NS or Tidepool</string>
     <string name="iob_label">Insulin on Board (IOB)</string>
     <string name="loopstatus_targets">TARGETS:</string>
     <string name="loopstatus_OAPS_result">OAPS RESULT:</string>
@@ -414,9 +413,6 @@
     <string name="scene_management_desc">Create, edit, and manage scenes</string>
     <string name="scene_start_from_template">Start from template</string>
     <string name="scene_editor_target">Target</string>
-    <string name="scene_editor_tt_preset">TT preset</string>
-    <string name="scene_editor_no_tt_presets">No TT presets configured</string>
-    <string name="scene_editor_select_tt_preset">Select a preset</string>
     <string name="scene_editor_percentage">Percentage</string>
     <string name="scene_editor_profile">Profile</string>
     <string name="scene_editor_keep_current_profile">-- Keep current --</string>
@@ -451,6 +447,7 @@
     <string name="scene_lock_banner_control_disabled">Master has disabled remote control. Scene controls will resume when it is re-enabled on the master.</string>
     <string name="master_offline_banner">Master device unreachable. Editing is disabled until the connection is restored.</string>
     <string name="master_control_disabled_banner">Master has disabled remote control. Editing is disabled until it is re-enabled on the master.</string>
+    <string name="simple_mode_banner" comment="Banner at the top of a settings screen. %1$s = name of the settings section that holds the Simple mode switch. Example: Simple mode is on, so some settings are hidden. You can turn it off in General.">Simple mode is on, so some settings are hidden. You can turn it off in %1$s.</string>
     <string name="client_role_read_only" comment="Short label of a client role on a segmented button: the phone may only show data">Read-only</string>
     <string name="client_role_meal_assistant" comment="Short label of a client role on a segmented button: may give boluses and enter carbs">Meals</string>
     <string name="client_role_caregiver" comment="Short label of a client role on a segmented button: may use everything but not change settings">Caregiver</string>
@@ -473,8 +470,6 @@
     <string name="clientcontrol_action_update_settings">Update settings</string>
     <string name="clientcontrol_action_deliver_bolus">Deliver bolus</string>
     <string name="clientcontrol_action_eat_reminder">Change eat reminder</string>
-    <string name="clientcontrol_action_save_food">Save food</string>
-    <string name="clientcontrol_action_delete_food">Delete food</string>
 
     <!-- Client-control failure reasons (mapped from a FailureReason code on the showing device) -->
     <string name="clientcontrol_fail_not_paired">This device isn\'t paired with a master.</string>
@@ -499,7 +494,6 @@
     <string name="clientcontrol_fail_not_allowed_for_role">This phone\'s role on the master does not allow this.</string>
     <string name="clientcontrol_fail_other_token">The master refused it: this phone writes to Nightscout with another token than its own. On the master, remove this phone and add it again.</string>
     <string name="clientcontrol_fail_no_pending_bolus">The prepared bolus expired or was superseded. Tap the button again.</string>
-    <string name="clientcontrol_fail_food_not_found">The master does not have this food yet. Try again in a minute.</string>
     <string name="clientcontrol_fail_bolus_compute">The master couldn\'t calculate the bolus (missing glucose / profile, or pump not ready).</string>
     <string name="clientcontrol_fail_internal">Something went wrong.</string>
     <string name="clientcontrol_fail_unknown">The command failed.</string>
@@ -947,6 +941,8 @@
     <!-- <unattended_export result messages> -->
     <string name="export_result_message_exported">Settings exported</string>
     <string name="export_result_message_failed">Settings export FAILED!</string>
+    <string name="export_result_message_cloud_failed">Settings exported locally, but the export to cloud storage FAILED!</string>
+    <string name="export_result_message_local_failed">Settings exported to cloud storage, but the local export FAILED!</string>
     <string name="export_result_message_about_to_expire">Settings exported: password about to expire soon. Export manually and (re)enter password.</string>
     <string name="export_result_message_expired">Settings export canceled: password expired. Export manually and enter the password again!</string>
     <string name="export_result_message_disabled">Warning (automation): Settings export not enabled!</string>
@@ -1151,20 +1147,19 @@
 
     <!--    Food Management -->
     <string name="food_management">Food</string>
-    <string name="food_deleted">Food deleted</string>
     <string name="edit_food">Edit Food</string>
     <string name="add_food">Add Food</string>
     <string name="name">Name</string>
     <string name="category">Category</string>
     <string name="subcategory">Subcategory</string>
     <string name="unit_label">Unit</string>
-    <string name="undo">Undo</string>
     <string name="no_data">No data</string>
     <string name="manage_food_desc">Manage food database entries</string>
     <string name="label_carbs_g">Carbs (g)</string>
     <string name="label_fat_g">Fat (g)</string>
     <string name="label_protein_g">Protein (g)</string>
     <string name="label_energy_kj">Energy (kJ)</string>
+    <string name="food_not_on_master" comment="%1$s=name of the food. Example: Apple">The master does not have the food %1$s.</string>
 
     <!--    Log Settings-->
     <string name="nav_logsettings">Log settings</string>

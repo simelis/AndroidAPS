@@ -2430,21 +2430,12 @@ class PersistenceLayerImpl(
         repository.getFoodData().map { it.fromDb() }
     }
 
-    override suspend fun getFoodByNSId(nsId: String): FD? = withContext(aapsIoDispatcher) {
-        repository.findFoodByNSId(nsId)?.fromDb()
-    }
-
     override suspend fun getNextSyncElementFood(id: Long): Pair<FD, FD>? = withContext(aapsIoDispatcher) {
         repository.getNextSyncElementFood(id)?.let { pair -> Pair(pair.first.fromDb(), pair.second.fromDb()) }
     }
 
     override suspend fun getLastFoodId(): Long? = withContext(aapsIoDispatcher) {
         repository.getLastFoodId()
-    }
-
-    override suspend fun clearUploadedFoodEdits(uploadedUpTo: Long): Unit = withContext(aapsIoDispatcher) {
-        val cleared = repository.clearUploadedFoodEdits(uploadedUpTo)
-        if (cleared > 0) aapsLogger.debug(LTag.DATABASE, "Foods uploaded, following Nightscout again: $cleared")
     }
 
     override suspend fun insertOrUpdateFood(food: FD): PersistenceLayer.TransactionResult<FD> = withContext(aapsIoDispatcher) {
@@ -2484,9 +2475,9 @@ class PersistenceLayerImpl(
         }
     }
 
-    override suspend fun syncNsFood(foods: List<FD>, lastUploadedId: Long): PersistenceLayer.TransactionResult<FD> = withContext(aapsIoDispatcher) {
+    override suspend fun syncNsFood(foods: List<FD>): PersistenceLayer.TransactionResult<FD> = withContext(aapsIoDispatcher) {
         try {
-            val result = repository.runTransactionForResultSuspend(SyncNsFoodTransaction(foods.asSequence().map { it.toDb() }.toList(), lastUploadedId))
+            val result = repository.runTransactionForResultSuspend(SyncNsFoodTransaction(foods.asSequence().map { it.toDb() }.toList()))
             val transactionResult = PersistenceLayer.TransactionResult<FD>()
             val ueValues = mutableListOf<UE>()
             result.inserted.forEach {
@@ -2518,6 +2509,10 @@ class PersistenceLayerImpl(
             result.updated.forEach {
                 aapsLogger.debug(LTag.DATABASE, "Updated Food $it")
                 transactionResult.updated.add(it.fromDb())
+            }
+            result.updatedNsId.forEach {
+                aapsLogger.debug(LTag.DATABASE, "Updated nsId of Food from its echo $it")
+                transactionResult.updatedNsId.add(it.fromDb())
             }
             log(ueValues)
             transactionResult

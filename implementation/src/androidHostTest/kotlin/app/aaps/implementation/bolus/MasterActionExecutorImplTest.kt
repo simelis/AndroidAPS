@@ -119,91 +119,6 @@ class MasterActionExecutorImplTest : TestBaseWithProfile() {
         whenever(profileFunction.getUnits()).thenReturn(GlucoseUnit.MGDL)
     }
 
-    private fun foodWizardInputs(eCarbs: Int = 17, duration: Int = 3) = MasterActionExecutor.WizardInputs(
-        bg = 100.0, carbs = 0, percentage = 100, directCorrection = 0.0, carbTime = 0,
-        useBg = false, useCob = false, useIob = true, useTt = false, useTrend = false,
-        alarm = false, notes = "Protein meal", eCarbsGrams = eCarbs, eCarbsDelayMinutes = 60, eCarbsDurationHours = duration
-    )
-
-    private suspend fun stubManualFoodWizard(): BolusWizard {
-        whenever(config.appInitialized).thenReturn(true)
-        whenever(runningModeGuard.rejectionMessage(any())).thenReturn(null)
-        whenever(profileFunction.getProfile()).thenReturn(mock<EffectiveProfile>())
-        whenever(profileFunction.getProfileName()).thenReturn("Test")
-        val pump = mock<PumpWithConcentration>()
-        whenever(activePlugin.activePump).thenReturn(pump)
-        whenever(pump.isInitialized()).thenReturn(true)
-        whenever(pump.pumpDescription).thenReturn(PumpDescription())
-        // The step is the interface default, read from the description; a plain mock would answer 0.0.
-        whenever(pump.bolusStepSize(any())).thenCallRealMethod()
-        stubPassthroughConstraints()
-        whenever(constraintsChecker.getMaxBolusAllowed()).thenReturn(ConstraintObject(10.0, aapsLogger))
-        val wizard = mock<BolusWizard>()
-        whenever(bolusWizardProvider.invoke()).thenReturn(wizard)
-        whenever(wizard.doCalc(any(), any(), anyOrNull(), any(), any(), any(), any(), any(), any(), any(),
-            any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(wizard)
-        val timestamp = dateUtil.now()
-        val bcr = mock<BCR>()
-        whenever(wizard.timeStamp).thenReturn(timestamp)
-        whenever(wizard.createBolusCalculatorResult()).thenReturn(bcr)
-        whenever(wizard.buildWizardDetail()).thenReturn(EventData.WizardDetail(
-            totalInsulin = 0.0, carbs = 0, insulinFromBG = 0.0, insulinFromTrend = 0.0,
-            insulinFromCOB = 0.0, insulinFromCarbs = 0.0, insulinFromBolusIOB = 0.0, insulinFromBasalIOB = 0.0,
-            includeBolusIOB = true, includeBasalIOB = true, percentageCorrection = 100, cob = 0.0,
-            tempTargetLabel = null, ic = 10.0, sens = 50.0
-        ))
-        whenever(wizard.buildConfirmationLines(any(), anyOrNull(), any(), any(), any(), any())).thenReturn(emptyList())
-        return wizard
-    }
-
-    @Test
-    fun prepareWizard_foodECarbsOnly_canBeConfirmedOnceWithoutImmediateInsulin() = runTest {
-        stubManualFoodWizard()
-        whenever(commandQueue.bolus(anyOrNull())).thenReturn(pumpEnactResultProvider().success(true))
-        val executor = create()
-        val preview = executor.prepareWizard(foodWizardInputs()) as MasterActionExecutor.PrepareResult.Preview
-        assertThat(preview.insulin).isEqualTo(0.0)
-        assertThat(preview.carbs).isEqualTo(0)
-        var succeeded = false
-        assertThat(executor.confirm(preview.bolusId, Sources.WizardDialog, {}, onSuccess = { succeeded = true }))
-            .isEqualTo(MasterActionExecutor.ConfirmResult.Delivered)
-        val delivered = argumentCaptor<DetailedBolusInfo>()
-        verify(commandQueue).bolus(delivered.capture())
-        assertThat(delivered.firstValue.insulin).isEqualTo(0.0)
-        assertThat(delivered.firstValue.carbs).isEqualTo(17.0)
-        assertThat(delivered.firstValue.carbsDuration).isEqualTo(T.hours(3).msecs())
-        assertThat(delivered.firstValue.notes).isEqualTo("Protein meal")
-        assertThat(succeeded).isTrue()
-        assertThat(executor.confirm(preview.bolusId, Sources.WizardDialog, {})).isEqualTo(MasterActionExecutor.ConfirmResult.NoPending)
-    }
-
-    @Test
-    fun prepareWizard_foodECarbsAreCheckedAgainstTheMastersCurrentCarbLimit() = runTest {
-        stubManualFoodWizard()
-        stubCarbsLimit(16)
-        assertThat(create().prepareWizard(foodWizardInputs())).isInstanceOf(MasterActionExecutor.PrepareResult.Error::class.java)
-        verify(bolusWizardProvider, never()).invoke()
-    }
-
-    @Test
-    fun prepareWizard_foodECarbsWithInvalidTimingAreRefused() = runTest {
-        stubManualFoodWizard()
-        val executor = create()
-        listOf(foodWizardInputs(duration = 0), foodWizardInputs(duration = 11), foodWizardInputs().copy(eCarbsDelayMinutes = 781),
-            foodWizardInputs(eCarbs = -1)).forEach {
-            assertThat(executor.prepareWizard(it)).isInstanceOf(MasterActionExecutor.PrepareResult.Error::class.java)
-        }
-        verify(bolusWizardProvider, never()).invoke()
-    }
-
-    @Test
-    fun prepareWizard_zeroInsulinAndNoCarbsStillParksNothing() = runTest {
-        val wizard = stubManualFoodWizard()
-        val executor = create()
-        assertThat(executor.prepareWizard(foodWizardInputs(eCarbs = 0))).isInstanceOf(MasterActionExecutor.PrepareResult.Error::class.java)
-        assertThat(executor.confirm(wizard.timeStamp, Sources.WizardDialog, {})).isEqualTo(MasterActionExecutor.ConfirmResult.NoPending)
-    }
-
     @Test
     fun confirm_wizard_recordsCanonicalBolusWizardAndPersistsBcrOnce() = runTest {
         whenever(constraintsChecker.applyBolusConstraints(any())).thenAnswer { it.getArgument<Constraint<Double>>(0) }
@@ -1023,6 +938,34 @@ class MasterActionExecutorImplTest : TestBaseWithProfile() {
         val hypo = BatchAction.TempTarget(reason = TT.Reason.HYPOGLYCEMIA.text, lowMgdl = 120.0, highMgdl = 120.0, durationMinutes = 60, startOffsetMinutes = 0)
 
         assertThat(create().prepareBatch(listOf(hypo))).isInstanceOf(MasterActionExecutor.PrepareResult.Preview::class.java)
+    }
+
+    private val cancelTarget = BatchAction.TempTarget(reason = TT.Reason.CUSTOM.text, lowMgdl = 0.0, highMgdl = 0.0, durationMinutes = 0, startOffsetMinutes = 0)
+
+    private suspend fun targetInForce(reason: TT.Reason) {
+        val tt = TT(timestamp = dateUtil.now() - T.mins(10).msecs(), duration = T.hours(1).msecs(), reason = reason, lowTarget = 120.0, highTarget = 120.0)
+        whenever(persistenceLayer.getTemporaryTargetActiveAt(any())).thenReturn(tt)
+    }
+
+    /** The scene's own target is Custom, so nobody ends it from outside while the scene runs */
+    @Test
+    fun prepareBatch_theEndOfTheScenesTempTargetIsRefusedWhileASceneRuns() = runTest {
+        sceneRunning()
+        targetInForce(TT.Reason.CUSTOM)
+
+        val result = create().prepareBatch(listOf(cancelTarget))
+
+        assertThat((result as MasterActionExecutor.PrepareResult.Error).message).isEqualTo(refusedByScene)
+    }
+
+    /** A Hypo temp target set during the scene can be ended from everywhere, as it was set */
+    @Test
+    fun prepareBatch_theEndOfAHypoTempTargetIsAllowedWhileASceneRuns() = runTest {
+        stubPassthroughConstraints()
+        sceneRunning()
+        targetInForce(TT.Reason.HYPOGLYCEMIA)
+
+        assertThat(create().prepareBatch(listOf(cancelTarget))).isInstanceOf(MasterActionExecutor.PrepareResult.Preview::class.java)
     }
 
     /** The bolus must not be refused for its eating-soon target: the target is left out, and the confirmation says so */
@@ -2146,6 +2089,38 @@ class MasterActionExecutorImplTest : TestBaseWithProfile() {
         executor.confirm(prepared.bolusId, Sources.NSClient, { })
 
         verify(masterRecordWriter).addCalibration(eq(BatchAction.Calibration(120.0)), eq(Sources.NSClient), any())
+    }
+
+    // ----- Food: the master is the only writer, a client sends its change here -----
+
+    private val foodSave = BatchAction.FoodSave(
+        food = BatchAction.Remove.Ref(nsId = "f1"), name = "Apple", category = null, subCategory = null, portion = 100.0, unit = "g",
+        carbs = 14, fat = null, protein = null, energy = null
+    )
+
+    @Test
+    fun prepareBatch_foodSave_confirmStoresItOnTheMaster() = runTest {
+        stubPassthroughConstraints()
+        val line = ConfirmationLine(ConfirmationRole.PRIMARY, "Food: Apple")
+        whenever(masterRecordWriter.planFoodSaves(listOf(foodSave))).thenReturn(MasterRecordWriter.FoodSavePlan(listOf(line), refusal = null))
+        val executor = create()
+
+        val prepared = executor.prepareBatch(listOf(foodSave)) as MasterActionExecutor.PrepareResult.Preview
+        verify(masterRecordWriter, never()).saveFoods(any(), any(), any())
+        val result = executor.confirm(prepared.bolusId, Sources.NSClient, { })
+
+        assertThat(prepared.lines).containsExactly(line)
+        assertThat(result).isEqualTo(MasterActionExecutor.ConfirmResult.Delivered)
+        verify(masterRecordWriter).saveFoods(eq(listOf(foodSave)), eq(Sources.NSClient), any())
+        verify(commandQueue, never()).bolus(anyOrNull())
+    }
+
+    @Test
+    fun prepareBatch_foodSave_ofAFoodTheMasterDoesNotHave_isRefusedWithTheReason() = runTest {
+        stubPassthroughConstraints()
+        whenever(masterRecordWriter.planFoodSaves(any())).thenReturn(MasterRecordWriter.FoodSavePlan(emptyList(), refusal = "not here"))
+
+        assertThat(create().prepareBatch(listOf(foodSave))).isEqualTo(MasterActionExecutor.PrepareResult.Error("not here"))
     }
 
     // ---- #5381: no SMB between the calculation of a bolus and its confirmation ----

@@ -2,7 +2,6 @@ package app.aaps.core.nssdk.localmodel.clientcontrol
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
 
 /**
  * The closed family of payloads a paired client can send to a master inside a
@@ -220,35 +219,6 @@ sealed class ClientControlMessage {
     data class EatReminderControl(
         val action: String
     ) : ClientControlMessage()
-
-    /**
-     * Client adds, changes or deletes a food. The master writes it and uploads it to Nightscout, and the client gets
-     * it back from there: a client writes no foods itself, so one food never becomes two.
-     *
-     * [nsId] null is a new food; otherwise the master finds the food by its Nightscout id, the only id both phones
-     * share. [isValid] false deletes it, and true on a deleted food restores it. The client makes one [requestId]
-     * for each edit and sends it again when the user tries again, so a save that came through without an answer is
-     * not applied twice. [eCarbsRule] is the food's eCarbs formula as Nightscout stores it (`aapsECarbsRule`).
-     */
-    @Serializable
-    @SerialName("food_change")
-    data class FoodChange(
-        val requestId: String,
-        val nsId: String? = null,
-        val isValid: Boolean = true,
-        val name: String,
-        val category: String? = null,
-        val subCategory: String? = null,
-        val portion: Double,
-        val unit: String = "g",
-        val carbs: Int,
-        val fat: Int? = null,
-        val protein: Int? = null,
-        val energy: Int? = null,
-        val gi: Int? = null,
-        val askAmount: Boolean = true,
-        val eCarbsRule: JsonElement? = null
-    ) : ClientControlMessage()
 }
 
 /** One synced preference on the wire: its value (serialized as a string) and edit timestamp. */
@@ -316,7 +286,21 @@ data class BatchActionDto(
     // in its confirmation. calibration reuses [glucoseMgdl] (the fingerstick value).
     val recordKind: String? = null,
     val nsIds: List<String> = emptyList(),
-    val localOnlyCount: Int = 0
+    val localOnlyCount: Int = 0,
+    // food_save: the food's values. [nsIds] holds the Nightscout id of the food to change, and is empty for a new
+    // food. Reuses [carbs].
+    val foodName: String? = null,
+    val foodCategory: String? = null,
+    val foodSubCategory: String? = null,
+    val portion: Double = 0.0,
+    val unit: String? = null,
+    val fat: Int? = null,
+    val protein: Int? = null,
+    val energy: Int? = null,
+    // food_save: the eCarbs settings of the food. [foodAskAmount] is null from a client that does not know them.
+    // [foodECarbsRule] is the formula as JSON, null for no formula.
+    val foodAskAmount: Boolean? = null,
+    val foodECarbsRule: String? = null
 ) {
 
     companion object {
@@ -350,5 +334,8 @@ data class BatchActionDto(
 
         // calibration: the master stores the fingerstick [glucoseMgdl] paired with its own latest sensor reading.
         const val TYPE_CALIBRATION = "calibration"
+
+        // food_save: the master adds a food, or changes its own copy of the food with the Nightscout id in [nsIds].
+        const val TYPE_FOOD_SAVE = "food_save"
     }
 }

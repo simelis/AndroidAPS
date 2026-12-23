@@ -27,7 +27,6 @@ import org.mockito.Mock
 import org.mockito.internal.verification.Times
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.verify
@@ -49,47 +48,6 @@ class DataSyncSelectorV3Test : TestBaseWithProfile() {
     }
 
     /** Every BG is uploaded, except when Nightscout is the BG source: then it came from there. */
-    @Test
-    fun `after the uploads, uploaded food edits follow Nightscout again`() = runTest {
-        whenever(persistenceLayer.getLastFoodId()).thenReturn(8)
-        whenever(preferences.get(NsclientLongKey.FoodLastSyncedId)).thenReturn(8)
-
-        sut.processChangedFoods()
-
-        verify(persistenceLayer).clearUploadedFoodEdits(8)
-    }
-
-    @Test
-    fun `food edits are uploaded and a failed write leaves the cursor unchanged`() = runTest {
-        val original = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25, ids = IDs(nightscoutId = "ns-food"))
-        val edited = original.copy(carbs = 30)
-        whenever(persistenceLayer.getLastFoodId()).thenReturn(8)
-        whenever(preferences.get(NsclientLongKey.FoodLastSyncedId)).thenReturn(7)
-        whenever(persistenceLayer.getNextSyncElementFood(7)).thenReturn(Pair(edited, original.copy(id = 8)))
-        whenever(nsClientV3Plugin.nsUpdate(eq("food"), any(), any(), anyOrNull())).thenReturn(false)
-        sut.processChangedFoods()
-        verify(preferences, Times(0)).put(NsclientLongKey.FoodLastSyncedId, 8)
-        val sent = argumentCaptor<DataSyncSelector.DataPair>()
-        verify(nsClientV3Plugin).nsUpdate(eq("food"), sent.capture(), any(), anyOrNull())
-        assertThat((sent.firstValue as DataSyncSelector.PairFood).value.carbs).isEqualTo(30)
-        clearInvocations(preferences, nsClientV3Plugin)
-        whenever(persistenceLayer.getNextSyncElementFood(7)).thenReturn(Pair(edited, original.copy(id = 8)), null)
-        whenever(nsClientV3Plugin.nsUpdate(eq("food"), any(), any(), anyOrNull())).thenReturn(true)
-        sut.processChangedFoods()
-        verify(preferences).put(NsclientLongKey.FoodLastSyncedId, 8)
-    }
-
-    @Test
-    fun `foods imported from Nightscout are not uploaded as new foods`() = runTest {
-        val imported = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25, ids = IDs(nightscoutId = "ns-food"))
-        whenever(persistenceLayer.getLastFoodId()).thenReturn(7)
-        whenever(persistenceLayer.getNextSyncElementFood(any())).thenReturn(Pair(imported, imported), null)
-        sut.processChangedFoods()
-        verify(nsClientV3Plugin, Times(0)).nsAdd(any(), any(), any(), anyOrNull())
-        verify(nsClientV3Plugin, Times(0)).nsUpdate(any(), any(), any(), anyOrNull())
-        verify(preferences).put(NsclientLongKey.FoodLastSyncedId, 7)
-    }
-
     @Test
     fun bgUploadEnabledTest() {
 
@@ -529,7 +487,6 @@ class DataSyncSelectorV3Test : TestBaseWithProfile() {
         sut.processChangedFoods()
 
         verify(persistenceLayer, Times(0)).getNextSyncElementFood(any())
-        Unit
     }
 
     @Test
@@ -542,7 +499,54 @@ class DataSyncSelectorV3Test : TestBaseWithProfile() {
 
         verify(preferences, Times(1)).put(NsclientLongKey.FoodLastSyncedId, 0)
         verify(nsClientV3Plugin, Times(0)).nsAdd(any(), any(), any(), anyOrNull())
-        Unit
+    }
+
+    /** [food] as the next record to sync after 5, and nothing after it. */
+    private suspend fun foodToSync(food: FD) {
+        whenever(preferences.get(NsclientBooleanKey.NsPaused)).thenReturn(false)
+        whenever(persistenceLayer.getLastFoodId()).thenReturn(6L)
+        // firstId, startId, the confirm check, then the next startId
+        whenever(preferences.get(NsclientLongKey.FoodLastSyncedId)).thenReturn(5L, 5L, 5L, 6L)
+        whenever(persistenceLayer.getNextSyncElementFood(5L)).thenReturn(Pair(food, food))
+        whenever(persistenceLayer.getNextSyncElementFood(6L)).thenReturn(null)
+    }
+
+    @Test
+    fun processChangedFoodsAddsANewFoodTest() = runTest {
+        foodToSync(FD(id = 6, name = "Apple", portion = 100.0, carbs = 12))
+        whenever(nsClientV3Plugin.nsAdd(eq("food"), any<DataSyncSelector.PairFood>(), any(), anyOrNull())).thenReturn(true)
+
+        sut.processChangedFoods()
+
+        verify(nsClientV3Plugin, Times(1)).nsAdd(eq("food"), any<DataSyncSelector.PairFood>(), any(), anyOrNull())
+        verify(preferences, Times(1)).put(NsclientLongKey.FoodLastSyncedId, 6L)
+    }
+
+    /** A change of a food already in Nightscout, and a removal, are both sent as an update of that food. */
+    @Test
+    fun processChangedFoodsUpdatesAFoodWithANightscoutIdTest() = runTest {
+        val loaded = FD(id = 3, name = "Apple", portion = 100.0, carbs = 12, ids = IDs(nightscoutId = "f1"))
+        val changed = FD(id = 6, name = "Apple", portion = 100.0, carbs = 14, isValid = false, ids = IDs(nightscoutId = "f1"))
+        foodToSync(loaded)
+        whenever(persistenceLayer.getNextSyncElementFood(5L)).thenReturn(Pair(loaded, changed))
+        whenever(nsClientV3Plugin.nsUpdate(eq("food"), any<DataSyncSelector.PairFood>(), any(), anyOrNull())).thenReturn(true)
+
+        sut.processChangedFoods()
+
+        verify(nsClientV3Plugin, Times(1)).nsUpdate(eq("food"), any<DataSyncSelector.PairFood>(), any(), anyOrNull())
+        verify(nsClientV3Plugin, Times(0)).nsAdd(any(), any(), any(), anyOrNull())
+    }
+
+    /** A food removed before it reached Nightscout has nothing to remove there: nothing is sent, the queue moves on. */
+    @Test
+    fun processChangedFoodsSkipsAFoodRemovedBeforeUploadTest() = runTest {
+        foodToSync(FD(id = 6, name = "Apple", portion = 100.0, carbs = 12, isValid = false))
+
+        sut.processChangedFoods()
+
+        verify(nsClientV3Plugin, Times(0)).nsAdd(any(), any(), any(), anyOrNull())
+        verify(nsClientV3Plugin, Times(0)).nsUpdate(any(), any(), any(), anyOrNull())
+        verify(preferences, Times(1)).put(NsclientLongKey.FoodLastSyncedId, 6L)
     }
 
     // Tests for processChangedGlucoseValues
@@ -555,7 +559,6 @@ class DataSyncSelectorV3Test : TestBaseWithProfile() {
         sut.processChangedGlucoseValues()
 
         verify(persistenceLayer, Times(0)).getNextSyncElementGlucoseValue(any())
-        Unit
     }
 
     @Test

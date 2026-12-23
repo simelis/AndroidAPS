@@ -1,5 +1,7 @@
 package app.aaps.plugins.sync.nsclientV3.clientcontrol
 
+import app.aaps.core.data.model.FoodECarbsMethod
+import app.aaps.core.data.model.FoodECarbsRule
 import app.aaps.core.data.model.ICfg
 import app.aaps.core.data.model.RM
 import app.aaps.core.data.model.TE
@@ -250,5 +252,57 @@ class BatchActionMappingTest {
     @Test
     fun calibrationWithoutGlucoseMapsToNull() {
         assertThat(BatchActionDto(type = BatchActionDto.TYPE_CALIBRATION).toDomain()).isNull()
+    }
+
+    @Test
+    fun foodSaveRoundTripsWithTheNightscoutIdOnly() {
+        // The local id means nothing on the master: only the Nightscout id travels.
+        val original = BatchAction.FoodSave(
+            food = BatchAction.Remove.Ref(nsId = "f1", localId = 4L), name = "Apple", category = "Fruit", subCategory = null,
+            portion = 150.0, unit = "pcs", carbs = 14, fat = null, protein = 1, energy = 200
+        )
+
+        assertThat(original.toDto().toDomain()).isEqualTo(original.copy(food = BatchAction.Remove.Ref(nsId = "f1")))
+    }
+
+    @Test
+    fun aNewFoodRoundTripsWithoutAReference() {
+        val original = BatchAction.FoodSave(
+            food = null, name = "Pear", category = null, subCategory = null, portion = 100.0, unit = "g", carbs = 9,
+            fat = 0, protein = null, energy = null
+        )
+
+        assertThat(original.toDto().toDomain()).isEqualTo(original)
+    }
+
+    @Test
+    fun theECarbsSettingsOfAFoodRoundTrip() {
+        val original = BatchAction.FoodSave(
+            food = null, name = "Pizza", category = null, subCategory = null, portion = 100.0, unit = "g", carbs = 30,
+            fat = 10, protein = 12, energy = null, askAmount = false,
+            eCarbsRule = FoodECarbsRule(method = FoodECarbsMethod.FPU, delayMinutes = 60, durationHours = 4, manualGrams = 7.5)
+        )
+
+        assertThat(original.toDto().toDomain()).isEqualTo(original)
+    }
+
+    @Test
+    fun aFoodSaveFromAClientWithoutECarbsSettingsHasNone() {
+        val dto = BatchActionDto(type = BatchActionDto.TYPE_FOOD_SAVE, foodName = "Pear", portion = 100.0, unit = "g", carbs = 9)
+
+        val save = dto.toDomain() as BatchAction.FoodSave
+        assertThat(save.askAmount).isNull()
+        assertThat(save.eCarbsRule).isNull()
+    }
+
+    @Test
+    fun aFoodSaveWithoutANameMapsToNull() {
+        assertThat(BatchActionDto(type = BatchActionDto.TYPE_FOOD_SAVE, foodName = " ").toDomain()).isNull()
+        assertThat(BatchActionDto(type = BatchActionDto.TYPE_FOOD_SAVE).toDomain()).isNull()
+    }
+
+    @Test
+    fun aFoodSaveForMoreThanOneFoodMapsToNull() {
+        assertThat(BatchActionDto(type = BatchActionDto.TYPE_FOOD_SAVE, foodName = "Apple", nsIds = listOf("a", "b")).toDomain()).isNull()
     }
 }

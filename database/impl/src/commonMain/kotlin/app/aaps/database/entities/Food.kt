@@ -43,7 +43,7 @@ data class Food(
     var energy: Int? = null, // in kJ
     var unit: String = "g",
     var gi: Int? = null, // not used yet
-    var isLocallyEdited: Boolean = false, // changed in AAPS: NS must not overwrite it until uploaded
+    var isLocallyEdited: Boolean = false, // not used any more; kept so that a phone with DB 37 or 38 needs no new migration
     var eCarbsRuleJson: String? = null, // FoodECarbsRule as JSON
     var askAmount: Boolean = true // false: the wizard starts at the portion, not with an empty amount
 

@@ -24,10 +24,7 @@ import io.ktor.http.encodeURLParameter
 import io.ktor.http.takeFrom
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 /**
  * The Nightscout API v3 endpoints, on Ktor.
@@ -210,18 +207,10 @@ internal class NightscoutApi(
 
     // ---------------------------------------------------------------- food
 
-    private val foodListSerializer = NSResponse.serializer(ListSerializer(RemoteFood.serializer()))
-
     suspend fun getFoods(limit: Int) =
-        call(HttpMethod.Get, foodListSerializer) {
+        call(HttpMethod.Get, NSResponse.serializer(ListSerializer(RemoteFood.serializer()))) {
             nsUrl("v3", "food") { encodedParameters.append("limit", limit.toString()) }
         }
-
-    suspend fun getFoodsModifiedSince(from: Long, limit: Int) = call(HttpMethod.Get, foodListSerializer) {
-        nsUrl("v3", "food", "history", from.toString()) {
-            encodedParameters.append("limit", limit.toString())
-        }
-    }
 
     suspend fun createFood(remoteFood: RemoteFood) =
         call(HttpMethod.Post, RemoteCreateUpdateResponse.serializer()) {
@@ -229,32 +218,24 @@ internal class NightscoutApi(
         }
 
     /**
-     * Only fields a client may change: Nightscout refuses a PATCH of fixed fields like `date`.
-     * A removed value is sent as `null`, because a missing field keeps the old value.
+     * Change the food [identifier]. [changes] holds only the fields to change: Nightscout refuses a change of
+     * `date`, `app` and the other fields it does not let a client change, and a food written by the Nightscout
+     * food editor has no `date` that AAPS could send back unchanged. Nightscout 15.0.9 or newer only: before it,
+     * a food written by the editor was not found by its identifier (#5675).
+     *
+     * The identifier is required and goes into the path. Without it the request would address the whole
+     * collection.
      */
-    suspend fun updateFood(remoteFood: RemoteFood, identifier: String): NsHttpResponse<RemoteCreateUpdateResponse> {
-        val patch = buildJsonObject {
-            put("type", remoteFood.type)
-            put("name", remoteFood.name)
-            put("category", remoteFood.category)
-            put("subcategory", remoteFood.subcategory)
-            put("unit", remoteFood.unit)
-            put("portion", remoteFood.portion)
-            put("carbs", remoteFood.carbs)
-            put("gi", remoteFood.gi)
-            put("energy", remoteFood.energy)
-            put("protein", remoteFood.protein)
-            put("fat", remoteFood.fat)
-            put("aapsECarbsRule", remoteFood.aapsECarbsRule ?: JsonNull)
-            put("aapsAskAmount", remoteFood.aapsAskAmount)
+    suspend fun updateFood(changes: JsonObject, identifier: String) =
+        call(HttpMethod.Patch, RemoteCreateUpdateResponse.serializer()) {
+            nsUrl("v3", "food", identifier); jsonBody(changes)
         }
-        return call(HttpMethod.Patch, RemoteCreateUpdateResponse.serializer()) {
-            nsUrl("v3", "food", identifier); jsonBody(patch)
-        }
-    }
 
-    suspend fun deleteFood(identifier: String): NsHttpResponse<RemoteCreateUpdateResponse> =
-        call(HttpMethod.Delete, RemoteCreateUpdateResponse.serializer()) { nsUrl("v3", "food", identifier) }
+    /** Delete the food [identifier]. Nightscout keeps it, marked as deleted, so that the change reaches every client. */
+    suspend fun deleteFood(identifier: String) =
+        call(HttpMethod.Delete, RemoteCreateUpdateResponse.serializer()) {
+            nsUrl("v3", "food", identifier)
+        }
 
     // ---------------------------------------------------------------- profile
 

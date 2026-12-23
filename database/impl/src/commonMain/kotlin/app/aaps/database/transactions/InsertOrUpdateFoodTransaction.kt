@@ -3,13 +3,12 @@ package app.aaps.database.transactions
 import app.aaps.database.entities.Food
 
 /**
- * Inserts or updates the Food from a local edit
+ * Inserts or updates the Food
  */
 class InsertOrUpdateFoodTransaction(private val food: Food) : Transaction<InsertOrUpdateFoodTransaction.TransactionResult>() {
 
     override suspend fun run(): TransactionResult {
         val result = TransactionResult()
-        food.isLocallyEdited = true
         val current = database.foodDao.findById(food.id)
         if (current == null) {
             database.foodDao.insertNewEntry(food)

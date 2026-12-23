@@ -35,7 +35,6 @@ import app.aaps.core.interfaces.ui.UiInteraction
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.StringNonKey
 import app.aaps.core.nssdk.interfaces.NSAndroidClient
-import app.aaps.core.nssdk.localmodel.food.NSFood
 import app.aaps.core.nssdk.localmodel.treatment.CreateUpdateResponse
 import app.aaps.core.nssdk.remotemodel.LastModified
 import app.aaps.plugins.sync.SyncStrings
@@ -66,7 +65,7 @@ import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.Mock
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -478,51 +477,6 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
     }
 
     @Test
-    fun `a food edit is sent to Nightscout`() = runTest {
-        val food = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25, ids = IDs(nightscoutId = "ns-food"))
-        whenever(nsAndroidClient.updateFood(any())).thenReturn(CreateUpdateResponse(200, null))
-
-        assertThat(sut.nsUpdate("food", DataSyncSelector.PairFood(food, 8), "7/8")).isTrue()
-
-        val sent = argumentCaptor<NSFood>()
-        verify(nsAndroidClient).updateFood(sent.capture())
-        assertThat(sent.firstValue.carbs).isEqualTo(25)
-        assertThat(sent.firstValue.identifier).isEqualTo("ns-food")
-    }
-
-    @Test
-    fun `a food deleted in Nightscout but restored or edited here is added again`() = runTest {
-        val food = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25, ids = IDs(nightscoutId = "ns-old"))
-        whenever(nsAndroidClient.updateFood(any())).thenReturn(CreateUpdateResponse(410, null))
-        whenever(nsAndroidClient.createFood(any())).thenReturn(CreateUpdateResponse(201, "ns-new"))
-
-        assertThat(sut.nsUpdate("food", DataSyncSelector.PairFood(food, 8), "7/8")).isTrue()
-
-        val created = argumentCaptor<NSFood>()
-        verify(nsAndroidClient).createFood(created.capture())
-        assertThat(created.firstValue.identifier).isNull()
-        assertThat(storeDataForDb.nsIdFoods.snapshot().single().ids.nightscoutId).isEqualTo("ns-new")
-    }
-
-    @Test
-    fun `a food edit that Nightscout rejects is not counted as uploaded`() = runTest {
-        val food = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25, ids = IDs(nightscoutId = "ns-food"))
-        whenever(nsAndroidClient.updateFood(any())).thenReturn(CreateUpdateResponse(400, null, errorResponse = "Bad request"))
-
-        assertThat(sut.nsUpdate("food", DataSyncSelector.PairFood(food, 8), "7/8")).isFalse()
-    }
-
-    @Test
-    fun `a food delete that Nightscout already has is done`() = runTest {
-        val food = FD(id = 7, name = "Meal", portion = 100.0, carbs = 25, isValid = false, ids = IDs(nightscoutId = "ns-old"))
-        whenever(nsAndroidClient.updateFood(any())).thenReturn(CreateUpdateResponse(410, null))
-
-        assertThat(sut.nsUpdate("food", DataSyncSelector.PairFood(food, 8), "7/8")).isTrue()
-
-        verify(nsAndroidClient, never()).createFood(any())
-    }
-
-    @Test
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun nsAddExtendedBolus() = runTest {
         val extendedBolus = EB(
@@ -669,8 +623,6 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
         )
         whenever(nsAndroidClient.updateSvg(anyOrNull())).thenReturn(CreateUpdateResponse(410, null))
         whenever(nsAndroidClient.updateFood(anyOrNull())).thenReturn(CreateUpdateResponse(410, null))
-        // A valid food is added again after a 410 (see "a food deleted in Nightscout but restored or edited here is added again")
-        whenever(nsAndroidClient.createFood(anyOrNull())).thenReturn(CreateUpdateResponse(201, "food-new"))
         assertThat(sut.nsUpdate("entries", DataSyncSelector.PairGlucoseValue(glucoseValue, 1000), "1/3")).isTrue()
         assertThat(sut.nsUpdate("food", DataSyncSelector.PairFood(food, 1000), "1/3")).isTrue()
     }
@@ -804,7 +756,7 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
                 treatments = 1672531200000L // Jan 1, 2023
                 devicestatus = 1672531200000L
                 profile = 1672531200000L
-                foods = 1672531200000L
+                food = 1672531200000L
                 entries = 1672531200000L
             }
         )
@@ -851,7 +803,7 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
                 treatments = 1672531200000L // Jan 1, 2023
                 devicestatus = 1672531200000L
                 profile = 1672531200000L
-                foods = 1672531200000L
+                food = 1672531200000L
                 entries = 1672531200000L
             }
 
@@ -872,7 +824,7 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
         val collectionsWithData = LastModified.Collections(
             entries = 0L, // Not synced
             treatments = 1672531200001L, // Synced
-            foods = 0L, // Not synced
+            food = 0L, // Not synced
             profile = 1672531200003L // Synced
         )
         sut.lastLoadedSrvModified = LastModified(collectionsWithData)
@@ -883,6 +835,32 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
         assertThat(sut.isFirstLoad(NsClient.Collection.TREATMENTS)).isFalse()
         assertThat(sut.isFirstLoad(NsClient.Collection.FOODS)).isTrue()
         assertThat(sut.isFirstLoad(NsClient.Collection.PROFILE)).isFalse()
+    }
+
+    /**
+     * A phone saved the food time as "foods" before #5675. A strict read of that text failed, and the plugin did not
+     * start at all. The old value was a counter, not a time, so it is dropped and the food is loaded again.
+     */
+    @Test
+    fun `saved load times with the old foods key are read, the food time starts from zero`() {
+        whenever(preferences.get(NsclientStringKey.V3LastModified))
+            .thenReturn("""{"collections":{"devicestatus":4,"entries":1,"profile":3,"treatments":2,"foods":98,"settings":5}}""")
+
+        val read = sut.readLastLoadedSrvModified()
+
+        assertThat(read.collections.entries).isEqualTo(1)
+        assertThat(read.collections.treatments).isEqualTo(2)
+        assertThat(read.collections.profile).isEqualTo(3)
+        assertThat(read.collections.devicestatus).isEqualTo(4)
+        assertThat(read.collections.settings).isEqualTo(5)
+        assertThat(read.collections.food).isEqualTo(0)
+    }
+
+    @Test
+    fun `saved load times that cannot be read give zero times, not a crash`() {
+        whenever(preferences.get(NsclientStringKey.V3LastModified)).thenReturn("not json")
+
+        assertThat(sut.readLastLoadedSrvModified()).isEqualTo(LastModified(LastModified.Collections()))
     }
 
     @Test
@@ -956,6 +934,23 @@ internal class NSClientV3PluginTest : TestBaseWithProfile() {
     }
 
     /** There is no upload switch any more: an enabled plugin always passes the acknowledgement on, also on a master. */
+    /**
+     * A round that WorkManager kept from a killed process ran on in the new one. It marked the first load as done, and
+     * the start round queued behind it was skipped, so nothing missed while the app was down was loaded.
+     */
+    @Test
+    fun `start cancels a round left by an earlier process before it connects`() {
+        whenever(preferences.get(NsclientStringKey.V3LastModified))
+            .thenReturn(Json.encodeToString(LastModified.serializer(), LastModified(LastModified.Collections())))
+        whenever(receiverDelegate.blockingReason).thenReturn("Block")
+
+        sut.setPluginEnabledBlocking(PluginType.SYNC, true)
+
+        val order = inOrder(nsLoadExecutor, nsConnection)
+        order.verify(nsLoadExecutor).cancel()
+        order.verify(nsConnection).start(any())
+    }
+
     @Test
     fun `handleClearAlarm always delegates to the connection when the plugin is enabled`() {
         // Arrange

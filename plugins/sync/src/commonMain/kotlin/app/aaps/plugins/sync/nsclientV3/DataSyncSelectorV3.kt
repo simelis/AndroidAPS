@@ -398,6 +398,11 @@ class DataSyncSelectorV3(
     @OpenForTesting
     suspend fun processChangedFoods() {
         var cont = true
+        var ignored = 0
+        var added = 0
+        var updated = 0
+        var lastId = 0L
+        val firstId = preferences.get(NsclientLongKey.FoodLastSyncedId)
         while (cont) {
             if (isPaused) return
             val lastDbId = persistenceLayer.getLastFoodId() ?: 0L
@@ -410,30 +415,41 @@ class DataSyncSelectorV3(
             queueCounter.foodsRemaining = lastDbId - startId
             nsClientRepository.updateQueueSize(queueCounter.size())
             persistenceLayer.getNextSyncElementFood(startId)?.let { food ->
+                lastId = food.second.id
                 when {
                     // new record with existing NS id => must be coming from NS => ignore
-                    food.first.id == food.second.id && food.first.ids.nightscoutId != null ->
-                        aapsLogger.info(LTag.NSCLIENT, "Ignoring Food. Loaded from NS: ${food.second.id} ")
+                    food.first.id == food.second.id && food.first.ids.nightscoutId != null -> {
+                        aapsLogger.debug(LTag.NSCLIENT_SYNC, "Ignoring Food. Loaded from NS: ${food.second.id}")
+                        ignored++
+                    }
                     // only NsId changed, no need to upload
-                    food.first.onlyNsIdAdded(food.second)                                  ->
-                        aapsLogger.info(LTag.NSCLIENT, "Ignoring Food. Only NS id changed ID: ${food.second.id} ")
-                    // deleted before it was ever uploaded => nothing to send
-                    food.first.ids.nightscoutId == null && !food.first.isValid             ->
-                        aapsLogger.info(LTag.NSCLIENT, "Ignoring Food. Deleted before upload ID: ${food.second.id} ")
+                    food.first.onlyNsIdAdded(food.second)                                  -> {
+                        aapsLogger.debug(LTag.NSCLIENT_SYNC, "Ignoring Food. Only NS id changed: ${food.second.id}")
+                        ignored++
+                    }
+                    // removed before it reached NS: there is nothing to remove there
+                    !food.first.isValid && food.first.ids.nightscoutId == null             -> {
+                        aapsLogger.debug(LTag.NSCLIENT_SYNC, "Ignoring Food. Removed before upload: ${food.second.id}")
+                        ignored++
+                    }
                     // without nsId = create new
-                    food.first.ids.nightscoutId == null                                    ->
+                    food.first.ids.nightscoutId == null                                    -> {
                         cont = nsClientV3Plugin().nsAdd("food", DataSyncSelector.PairFood(food.first, food.second.id), "$startId/$lastDbId") == true
-                    // with nsId = update
-                    food.first.ids.nightscoutId != null                                    ->
+                        if (cont) added++
+                    }
+                    // with nsId = update, or remove when it is not valid
+                    else                                                                   -> {
                         cont = nsClientV3Plugin().nsUpdate("food", DataSyncSelector.PairFood(food.first, food.second.id), "$startId/$lastDbId") == true
+                        if (cont) updated++
+                    }
                 }
                 if (cont) confirmLastFoodIdIfGreater(food.second.id)
             } ?: run {
                 cont = false
             }
         }
-        // Else a full sync (cursor back to 0) would protect uploaded edits again
-        persistenceLayer.clearUploadedFoodEdits(preferences.get(NsclientLongKey.FoodLastSyncedId))
+        if (ignored + added + updated > 0)
+            aapsLogger.info(LTag.NSCLIENT, "Food: from=$firstId to=$lastId ignored=$ignored added=$added updated=$updated")
     }
 
     @OpenForTesting

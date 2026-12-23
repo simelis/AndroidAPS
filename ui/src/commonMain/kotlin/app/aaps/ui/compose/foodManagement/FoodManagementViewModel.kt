@@ -5,21 +5,25 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.aaps.core.data.model.FD
 import app.aaps.core.data.model.FoodECarbsRule
-import app.aaps.core.data.model.IDs
-import app.aaps.core.data.ue.Action
 import app.aaps.core.data.ue.Sources
+import app.aaps.core.interfaces.bolus.BatchAction
+import app.aaps.core.interfaces.bolus.BatchExecutor
 import app.aaps.core.interfaces.clientcontrol.ActionProgress
-import app.aaps.core.interfaces.clientcontrol.ClientControlActionDispatcher
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.db.observeChanges
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.resources.TextResolver
+import app.aaps.core.interfaces.rx.bus.RxBus
+import app.aaps.core.interfaces.sync.NsClient
 import app.aaps.core.keys.BooleanNonKey
 import app.aaps.core.keys.StringNonKey
+import app.aaps.core.keys.interfaces.ClientRole
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.ui.CoreUiStrings
+import app.aaps.core.ui.clientcontrol.RecordRemoval
+import app.aaps.core.ui.clientcontrol.showActionFailure
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -37,8 +42,6 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.uuid.ExperimentalUuidApi
-import kotlin.uuid.Uuid
 
 // Registers itself: @ViewModelKey infers the key from the class. No graph entry, and deliberately
 // unscoped so each screen gets its own.
@@ -48,14 +51,13 @@ import kotlin.uuid.Uuid
 class FoodManagementViewModel(
     private val persistenceLayer: PersistenceLayer,
     private val aapsLogger: AAPSLogger,
-    private val preferences: Preferences,
-    private val clientControlDispatcher: ClientControlActionDispatcher,
-    private val config: Config,
+    private val batchExecutor: BatchExecutor,
+    private val nsClient: NsClient,
     private val rh: TextResolver,
+    private val rxBus: RxBus,
+    private val config: Config,
+    private val preferences: Preferences,
 ) : ViewModel() {
-
-    // One id for each edit, the same while the user tries to save it again (see ClientControlActionDispatcher.Command.FoodChange)
-    private var editorRequestId = newRequestId()
 
     // A new food saved on a client gets its id only when it comes back from the master: its star waits for it
     private var pendingFavourite: PendingFavourite? = null
@@ -64,6 +66,12 @@ class FoodManagementViewModel(
 
     private val _uiState = MutableStateFlow(FoodManagementUiState())
     val uiState: StateFlow<FoodManagementUiState> = _uiState.asStateFlow()
+
+    /**
+     * Removing a food: the master describes it, the user confirms it, the master removes it. Food is shared, and the
+     * master is its only writer, as for every other record (see `RecordRemovalDialog`).
+     */
+    val removal = RecordRemoval(batchExecutor, rh, rxBus, config, viewModelScope, Sources.Food)
 
     /** Derived: foods filtered by current search query and category/subcategory filters */
     val filteredFoods: StateFlow<List<FD>> = uiState
@@ -96,6 +104,27 @@ class FoodManagementViewModel(
         }
         loadData()
         observeChanges()
+        observeAccess()
+    }
+
+    /**
+     * Food can be changed where the change reaches the master and from there every phone: on the master, or on a
+     * client that is paired, whose master is reachable and whose role allows it. Otherwise the list stays readable.
+     */
+    private fun observeAccess() {
+        combine(nsClient.masterOrPairedClientFlow, nsClient.masterReachable, nsClient.clientRole) { paired, reachable, role ->
+            readOnlyReason(paired, reachable, role)
+        }
+            .onEach { reason -> _uiState.update { it.copy(editAllowed = reason == null, readOnlyReason = reason) } }
+            .launchIn(viewModelScope)
+    }
+
+    private fun readOnlyReason(paired: Boolean, reachable: Boolean, role: ClientRole): String? = when {
+        !config.AAPSCLIENT                  -> null
+        !paired                             -> rh.gs(CoreUiStrings.clientcontrol_fail_not_paired)
+        !reachable                          -> rh.gs(CoreUiStrings.clientcontrol_fail_not_reachable)
+        !role.allows(ClientRole.Caregiver) -> rh.gs(CoreUiStrings.clientcontrol_fail_not_allowed_for_role)
+        else                                -> null
     }
 
     @OptIn(FlowPreview::class)
@@ -159,7 +188,6 @@ class FoodManagementViewModel(
     }
 
     fun openEditor(food: FD? = null) {
-        editorRequestId = newRequestId()
         val rule = food?.eCarbsRule
         _uiState.update {
             it.copy(
@@ -200,19 +228,20 @@ class FoodManagementViewModel(
     fun updateEditorECarbsEnabled(v: Boolean) = _uiState.update { it.copy(editorUseECarbs = v) }
     fun updateEditorECarbsRule(v: FoodECarbsRule) = _uiState.update { it.copy(editorECarbsRule = v) }
 
+    /**
+     * Send the editor's food to the master, which stores it and shares it through Nightscout. On the master this runs
+     * on the phone, on a client it is a round trip. The editor closes when the master stored the food: on a client the
+     * food then comes back through Nightscout. Saving the editor is the confirmation, so no dialog asks again.
+     */
     fun saveFood() {
         _uiState.update { it.copy(editorSaveAttempted = true) }
         val state = uiState.value
         val name = state.editorName.trim()
-        if (!state.editorCanSave || state.editorSaving) return
+        if (!state.editorCanSave || !state.editAllowed || state.editorSaving) return
 
-        val food = FD(
-            id = state.editorFood?.id ?: 0,
-            version = state.editorFood?.version ?: 0,
-            dateCreated = state.editorFood?.dateCreated ?: -1,
-            isValid = true,
-            referenceId = state.editorFood?.referenceId,
-            ids = state.editorFood?.ids ?: IDs(),
+        val edited = state.editorFood
+        val action = BatchAction.FoodSave(
+            food = edited?.let { BatchAction.Remove.Ref(nsId = it.ids.nightscoutId, localId = it.id) },
             name = name,
             category = state.editorCategory.trim().ifBlank { null },
             subCategory = state.editorSubCategory.trim().ifBlank { null },
@@ -223,24 +252,24 @@ class FoodManagementViewModel(
             fat = state.editorFat.toIntOrNull(),
             protein = state.editorProtein.toIntOrNull(),
             energy = state.editorEnergy.toIntOrNull(),
-            gi = state.editorFood?.gi,
             eCarbsRule = state.editorECarbsRule.takeIf { state.editorUseECarbs },
         )
-
+        val label = rh.gs(if (edited != null) CoreUiStrings.edit_food else CoreUiStrings.add_food)
         _uiState.update { it.copy(editorSaving = true, editorSaveFailed = false) }
         viewModelScope.launch {
             try {
-                // On a client the editor stays open when the master did not take it, so the input is not lost. The
-                // master's answer says why.
-                val savedFood = store(food, editorRequestId) ?: return@launch
-                check(config.AAPSCLIENT || savedFood.id > 0) { "Saved food has no database ID" }
-                // A fixed amount belongs to one food, so it is not carried to the next one
-                food.eCarbsRule?.let { preferences.put(StringNonKey.FoodLastECarbsRule, it.copy(manualGrams = null).toJsonString()) }
-                if (savedFood.id > 0) {
-                    if (state.editorFavourite != (savedFood.id in uiState.value.favouriteIds)) setFavourite(savedFood.id, state.editorFavourite)
-                } else if (state.editorFavourite) pendingFavourite = PendingFavourite(savedFood.name, uiState.value.foods.map { it.id }.toSet())
-                _uiState.update { it.copy(editorFood = savedFood, showEditor = false) }
-                loadData()
+                // The editor stays open when the master did not take the food, so the input is not lost. The master's
+                // answer says why.
+                when (val prepared = batchExecutor.prepare(listOf(action), Sources.Food, label)) {
+                    is ActionProgress.Prepared -> when (val committed = batchExecutor.commit(prepared.id, Sources.Food, label)) {
+                        ActionProgress.Applied     -> onSaved(state, name)
+                        is ActionProgress.Rejected -> showActionFailure(committed, label, rh, rxBus, config)
+                        else                       -> Unit // Unconfirmed: the round-trip modal tells the user
+                    }
+
+                    is ActionProgress.Rejected -> showActionFailure(prepared, label, rh, rxBus, config)
+                    else                       -> Unit
+                }
             } catch (e: Exception) {
                 aapsLogger.error(LTag.UI, "Failed to save food", e)
                 _uiState.update { it.copy(editorSaveFailed = true) }
@@ -250,78 +279,30 @@ class FoodManagementViewModel(
         }
     }
 
-    fun deleteFood(food: FD) {
-        viewModelScope.launch {
-            try {
-                if (store(food.copy(isValid = false), newRequestId()) != null)
-                    _uiState.update {
-                        it.copy(
-                            foods = it.foods.filter { f -> f.id != food.id },
-                            undoFood = food
-                        )
-                    }
-            } catch (e: Exception) {
-                aapsLogger.error(LTag.UI, "Failed to delete food", e)
-            }
-        }
+    /**
+     * The master stored the food. A new food gets its id only when it is in the database here (on a client it comes
+     * back through Nightscout), so its star waits for it.
+     */
+    private fun onSaved(state: FoodManagementUiState, name: String) {
+        // A fixed amount belongs to one food, so it is not carried to the next one
+        state.editorECarbsRule.takeIf { state.editorUseECarbs }
+            ?.let { preferences.put(StringNonKey.FoodLastECarbsRule, it.copy(manualGrams = null).toJsonString()) }
+        val edited = state.editorFood
+        if (edited != null) {
+            if (state.editorFavourite != (edited.id in uiState.value.favouriteIds)) setFavourite(edited.id, state.editorFavourite)
+        } else if (state.editorFavourite) pendingFavourite = PendingFavourite(name, uiState.value.foods.map { it.id }.toSet())
+        _uiState.update { it.copy(showEditor = false) }
+        loadData()
     }
 
+    /** Ask the master to remove the food in the editor. It describes the removal, and the user confirms it. */
     fun deleteAndCloseEditor() {
-        val food = uiState.value.editorFood ?: return
-        deleteFood(food)
+        val state = uiState.value
+        val food = state.editorFood ?: return
+        if (!state.editAllowed) return
+        BatchAction.Remove.of(BatchAction.Remove.Kind.FOOD, listOf(food))?.let { removal.request(listOf(it)) }
         closeEditor()
     }
-
-    fun undoDelete() {
-        val food = uiState.value.undoFood ?: return
-        viewModelScope.launch {
-            try {
-                store(food.copy(isValid = true), newRequestId())
-            } catch (e: Exception) {
-                aapsLogger.error(LTag.UI, "Failed to undo food delete", e)
-            } finally {
-                _uiState.update { it.copy(undoFood = null) }
-            }
-        }
-    }
-
-    fun clearUndo() {
-        _uiState.update { it.copy(undoFood = null) }
-    }
-
-    /**
-     * Stores [food], or deletes it when it is not valid. A master stores it here. A client stores nothing: it sends
-     * the change to the master, which stores and uploads it, and the food comes back here through Nightscout. Saving
-     * it here too would make two foods, because only the Nightscout id tells them apart.
-     *
-     * Returns the stored food, or null when the master did not take it. On a client a new food has no id yet.
-     */
-    private suspend fun store(food: FD, requestId: String): FD? {
-        // Only this client has a food without a Nightscout id (made here by an older build): its delete stays here
-        val localOnly = config.AAPSCLIENT && food.id != 0L && food.ids.nightscoutId == null
-        if (localOnly && !food.isValid) {
-            persistenceLayer.invalidateFood(food.id, Action.FOOD_REMOVED, Sources.Food)
-            return food
-        }
-        var stored: FD? = null
-        val label = rh.gs(if (food.isValid) CoreUiStrings.clientcontrol_action_save_food else CoreUiStrings.clientcontrol_action_delete_food)
-        val result = clientControlDispatcher.execute(ClientControlActionDispatcher.Command.FoodChange(requestId, food), label) {
-            stored =
-                if (food.isValid) persistenceLayer.insertOrUpdateFood(food).all().firstOrNull() ?: food.takeIf { it.id > 0 }
-                else food.also { persistenceLayer.invalidateFood(it.id, Action.FOOD_REMOVED, Sources.Food) }
-            ActionProgress.Applied
-        }
-        if (result !is ActionProgress.Applied) return null
-        // The master added it as a new food, which comes back with a Nightscout id: the old copy would be a second one
-        if (localOnly) {
-            persistenceLayer.invalidateFood(food.id, Action.FOOD_REMOVED, Sources.Food)
-            return food.copy(id = 0)
-        }
-        return stored ?: food
-    }
-
-    @OptIn(ExperimentalUuidApi::class)
-    private fun newRequestId(): String = Uuid.random().toString()
 }
 
 @Immutable
@@ -350,13 +331,14 @@ data class FoodManagementUiState(
     val editorProtein: String = "",
     val editorEnergy: String = "",
     val editorSaveAttempted: Boolean = false,
+    // Whether food can be changed here, and why not (null when it can). Closed until the state is known.
+    val editAllowed: Boolean = false,
+    val readOnlyReason: String? = null,
     val editorSaving: Boolean = false,
     val editorSaveFailed: Boolean = false,
     val editorUseECarbs: Boolean = false,
     val editorECarbsRule: FoodECarbsRule = FoodECarbsRule(),
     val editorFavourite: Boolean = false,
-    // Undo
-    val undoFood: FD? = null,
 ) {
     val editorUnitOrDefault: String get() = editorUnit.trim().ifBlank { "g" }
 
