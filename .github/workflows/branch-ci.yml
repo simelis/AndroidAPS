@@ -244,7 +244,7 @@ jobs:
             echo "📂 Found AAPS folder: $AAPS_FOLDER_ID"
           fi
 
-          # This build branch uses the same version name as 4.0.1-food, so its APKs get a
+          # This build branch uses the same version name as v4.0.2-food, so its APKs get a
           # folder of their own. Otherwise each upload would replace the other branch's files.
           FOLDER="${VERSION}-${GITHUB_REF_NAME}"
 
